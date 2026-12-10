@@ -5331,7 +5331,10 @@ class UninstallTab(ttk.Frame):
         self.view, self.sel_key = 0, None                  # tab: 0 all, 1 large, 2 recently installed
         self.panel = ResultsPanel(self, app, self, "Installed programs", self._tabs(), placeholder="Search apps",
                                   split=(3, 2), dense=True)          # (more of the list in view)
-        self.panel.pack(fill="both", expand=True)
+        # Shown: the results in the Cleanup page's style (the panel above is kept current, unshown)
+        self.model = UninstallSheetModel(self)
+        self.sheet = UninstallSheet(self, self.model)
+        self.sheet.pack(fill="both", expand=True)
         card = tk.Frame(self, highlightthickness=1, bd=0)
         card.rowconfigure(0, weight=1)
         card.columnconfigure(0, weight=6, uniform="un")
@@ -5459,6 +5462,23 @@ class UninstallTab(ttk.Frame):
             self.sel_key = None
         self.panel.set_tabs(self._tabs(), self.view)
         self.panel.refresh()
+        self.sheet.redraw()
+
+    def back_to_planet(self):
+        """The results' x: back to the planet screen (its Scan button)."""
+        if self.scanning or self.app.busy:
+            return
+        self.orb.mode, self.orb.final, self.orb.note = "idle", None, ""
+        self.orb.drop()
+        self.orb.kick()
+
+    def uninstall_one(self, pid):
+        """Right-click, Uninstall just this one: only it ticked, then the usual confirmation."""
+        if self.app.busy or self.scanning or pid not in self.progs:
+            return
+        self.selected = {pid}
+        self.refresh()
+        self.start_uninstall()
 
     # ---- the results panel's questions (see ResultsPanel) ---------------------------------------
     RECENT_DAYS = 60
@@ -5662,6 +5682,8 @@ class UninstallTab(ttk.Frame):
     def configure_tags(self, c):
         """Theme change (name kept from the table version this tab used to have)."""
         self.panel.apply_colors(c)
+        trim_icons(self.sheet._imgs)
+        self.sheet.redraw()
         self.orb._draw()
         self.divider.configure(bg=blend(c["surface"], c["border"], 0.9))
         trim_icons(self.list._imgs)                  # (keyed by colour: kept unless many)
@@ -5713,7 +5735,9 @@ class UninstallTab(ttk.Frame):
             self.folded.discard(k)
         self.list.rebuild()
         self.list.scroll_to(best["id"])
+        self.sheet.q_var.set("")
         self.refresh()
+        self.sheet.show_program(best["id"])
 
     # ---- scan ------------------------------------------------------------------------------
     def start_scan(self, show=False):
@@ -5831,6 +5855,7 @@ class UninstallTab(ttk.Frame):
         self._icon_job = None
         self.list.redraw()
         self.panel.list.redraw()
+        self.sheet.redraw()
         if self.selected:
             self.pane.redraw()
 
@@ -11846,6 +11871,13 @@ class CleanSheet(DragScrollbar, tk.Canvas):
     def _protectable(self):
         return True
 
+    def _item_img(self, it, bg):
+        """A picture before an item's name (a program's icon), or None."""
+        return None
+
+    def _head_extra(self, c, bg, x1, cy):
+        """More of the head, ending at x1 (left of its pills), centred on cy (a search box)."""
+
     # ---- a card unrolling ----------------------------------------------------------------------
     def _fold_frac(self, tid):
         """0..1: how far tid's card is open (eased)."""
@@ -12357,16 +12389,21 @@ class CleanSheet(DragScrollbar, tk.Canvas):
                 bx_fold, bx_shield = x1 - px(36), x1 - px(70)                # the folder, the shield
                 size_r = x1 - px(56) if not icons else (bx_shield if icons == 2 else bx_fold) - px(24)
                 sx = size_r - self.f_isize.measure(isz)                        # where the size starts
-                room = sx - px(18) - ix0
+                tx_i = ix0
+                img = self._item_img(it, row_bg) if a >= 1.0 else None
+                if img is not None:                             # (a program's icon before its name)
+                    self.create_image(ix0, cy, anchor="w", image=img)
+                    tx_i += img.width() + px(12)
+                room = sx - px(18) - tx_i
                 where = self._item_sub(it)                     # (not 'sub': the head's line below)
                 name = fit_text(self._item_text(it), self.f_item, room)
                 ink_name = fa(c["text"], 0.55 if guard else 1.0)
                 if where:
-                    self.create_text(ix0, cy - px(9), anchor="w", text=name, font=self.f_item, fill=ink_name)
-                    self.create_text(ix0, cy + px(10), anchor="w", text=fit_path(where, self.f_where, room),
+                    self.create_text(tx_i, cy - px(9), anchor="w", text=name, font=self.f_item, fill=ink_name)
+                    self.create_text(tx_i, cy + px(10), anchor="w", text=fit_path(where, self.f_where, room),
                                      font=self.f_where, fill=fa(c["text"], 0.42 if guard else 0.55))
                 else:
-                    self.create_text(ix0, cy, anchor="w", text=name, font=self.f_item, fill=ink_name)
+                    self.create_text(tx_i, cy, anchor="w", text=name, font=self.f_item, fill=ink_name)
                 self.create_text(size_r, cy, anchor="e", text=isz, font=self.f_isize,
                                  fill=fa(c[icol]) if icol else fa(c["text"], 0.45 if guard else 0.75))
                 self._hits.append((ix0 - px(46), max(top, y), x1 - px(14), min(bottom, y + rh), ("item", key)))
@@ -12446,6 +12483,7 @@ class CleanSheet(DragScrollbar, tk.Canvas):
             self.create_text(hx - pw / 2, xc[1], text=blabel, font=self.f_count, fill=ink)
             self._hits.append((hx - pw, xc[1] - ph / 2, hx, xc[1] + ph / 2, ("hbtn", bkey)))
             hx -= pw + px(10)
+        self._head_extra(c, bg, hx, xc[1])
         # ---- the foot: how many are ticked, and the white pill -----------------------------------
         fy = H - px(30)                                  # the foot: down in the corners
         self.create_text(L, fy, anchor="w", text=self._foot_text(sel, n_all), font=self.f_foot, fill=c["text"])
@@ -12746,6 +12784,319 @@ class DriverSheet(CleanSheet):
         if self.app._drv["state"] == "installing":
             return "Installing\u2026"
         return f"Install {plural(len(sel), 'driver')}" if sel else "Install"
+
+
+class UninstallSheetModel:
+    """The Uninstaller's programs in the shape CleanSheet reads (as CleanerTab gives them): each
+    publisher (or size bracket, or 'recently installed') is a category and each program an item
+    in it; ticks are the tab's own selection. query: the search box's words."""
+
+    def __init__(self, page):
+        self.page, self.app = page, page.app
+        self.query = ""
+        self._key, self._data, self._targets = None, {}, []
+
+    def _build(self):
+        pg = self.page
+        key = (id(pg.progs), len(pg.progs), pg.view, pg.sort_key, self.query)
+        if key != self._key:
+            q, targets, data = self.query, [], {}
+            for g in pg.rp_groups():
+                items = []
+                for r in g["rows"]:
+                    e = pg.progs.get(r["key"])
+                    if e is None or (q and q not in e["name"].lower() and q not in (e.get("publisher") or "").lower()):
+                        continue
+                    items.append({"pid": e["id"], "label": e["name"], "sub": r["sub"], "size_kb": e["size_kb"],
+                                  "no_remove": e["no_remove"], "location": e.get("location") or ""})
+                if items:
+                    targets.append({"id": g["key"], "label": g["name"], "icon": g["icon"]})
+                    data[g["key"]] = {"items": items, "error": None}
+            self._key, self._data, self._targets = key, data, targets
+        return self._data
+
+    @property
+    def data(self):
+        return self._build()
+
+    @property
+    def targets(self):
+        self._build()
+        return self._targets
+
+    @property
+    def ticked(self):
+        sel = self.page.selected
+        return {k: {i for i, it in enumerate(d["items"]) if it["pid"] in sel} for k, d in self.data.items()}
+
+    @property
+    def enabled(self):
+        return self.page.enabled and not self.app.busy
+
+    @property
+    def scanning(self):
+        return self.page.scanning
+
+    def cat_state(self, tid):
+        ok = [it["pid"] for it in self.data[tid]["items"] if not it["no_remove"]]
+        k = sum(1 for pid in ok if pid in self.page.selected)
+        return "on" if ok and k == len(ok) else "part" if k else "off"
+
+    def toggle_category(self, tid):
+        pg = self.page
+        if not self.enabled:
+            return
+        ids = {it["pid"] for it in self.data[tid]["items"] if not it["no_remove"]}
+        if ids and ids <= pg.selected:
+            pg.selected -= ids
+        else:
+            pg.selected |= ids
+        pg.refresh()
+
+    def toggle_item(self, tid, i):
+        self.page.toggle_app(self.data[tid]["items"][i]["pid"])
+
+    def _selection(self):
+        sel = self.page.selected
+        return [(k, it) for k, d in self.data.items() for it in d["items"] if it["pid"] in sel]
+
+    def is_protected(self, it):
+        return it["no_remove"]                          # (Windows won't let it go: a lock, no tick box)
+
+    def toggle_protect(self, tid, i):
+        pass
+
+    def selection_kind(self):
+        return None
+
+    def select_preset(self, key):
+        if key == "none":
+            self.page.clear_selection()
+
+    def start_clean(self):
+        self.page.start_uninstall()
+
+    def back_to_planet(self):
+        self.page.back_to_planet()
+
+
+class UninstallSheet(CleanSheet):
+    """The Uninstaller's results in the Cleanup page's style (CleanSheet): 'Installed programs',
+    one card per publisher (tick box, its programs, their size, a chevron that opens it to them,
+    each with its own icon), a search box, and how many are ticked with the Uninstall pill
+    along the bottom. Pills in the head switch to the large or recently installed ones."""
+
+    def __init__(self, parent, model):
+        super().__init__(parent, model)
+        self.page = model.page
+        self.f_where = self.f_desc                       # (publisher and date: words, not a path)
+        self._imgs = {}
+        self.q_var = tk.StringVar(master=self)
+        self.q_var.trace_add("write", lambda *_a: self._query())
+        self.q_entry = tk.Entry(self, textvariable=self.q_var, bd=0, highlightthickness=0, relief="flat",
+                                font=self.f_sub)
+        self.q_entry.bind("<FocusIn>", lambda _e: self.redraw())
+        self.q_entry.bind("<FocusOut>", lambda _e: self.redraw())
+        self.q_entry.bind("<Escape>", lambda _e: (self.q_var.set(""), self.focus_set()))
+        self.menu_app = PopMenu(self)
+
+    # ---- search ----------------------------------------------------------------------------
+    def _query(self):
+        q = self.q_var.get().strip().lower()
+        if q == self.tab.query:
+            return
+        self.tab.query = q
+        self.offset, self.hover = 0.0, None
+        self._fold.clear()
+        self.open = {t["id"] for t in self.tab.targets} if q else set()   # (found: all shown open)
+        self._rows()
+        self.redraw()
+
+    def focus_search(self):
+        self.q_entry.focus_set()
+        self.redraw()
+        return True
+
+    def _head_extra(self, c, bg, x1, cy):
+        px = self.px
+        head = self.VIEW_HEADS.get(self.page.view, "")
+        room = x1 - (px(44) + self.f_head.measure(head) + px(28))   # (clear of the heading)
+        pw, ph = min(px(220), room), px(34)
+        if pw < px(130):                                 # (a narrow window: Ctrl+F still finds it)
+            if self.focus_get() is self.q_entry or self.q_var.get():
+                pw = max(pw, px(130))
+            else:
+                return
+        x0 = x1 - pw
+        focused = self.focus_get() is self.q_entry
+        hv = pill_hover(self, ("search", None), self.hover == ("search", None) or focused, self.redraw)
+        with AALayer(self, self._small_img("_search_pill"), bg, on_top=True) as hp:
+            draw_hollow_pill(hp, x0, cy - ph / 2, x1, cy + ph / 2, c, bg, "outline", True, hv, grow=(px(3), px(2)))
+            draw_info_icon(self, "search", x0 + px(20), cy, px(14), blend(bg, c["text"], 0.5))
+        if focused or self.q_var.get():
+            self.q_entry.configure(bg=bg, fg=c["text"], insertbackground=c["text"])
+            self.create_window(x0 + px(36), cy, anchor="w", window=self.q_entry, width=int(pw - px(52)), height=px(22))
+        else:
+            self.create_text(x0 + px(36), cy, anchor="w", text="Search apps", font=self.f_sub,
+                             fill=blend(bg, c["text"], 0.45))
+        self._hits.append((x0, cy - ph / 2, x1, cy + ph / 2, ("search", None)))
+
+    def _click(self, e):
+        what = self._hit(e.x, e.y)
+        if what and what[0] == "search":
+            self.focus_search()
+            return
+        if self.focus_get() is self.q_entry:             # (a click elsewhere leaves the box)
+            self.focus_set()
+        super()._click(e)
+
+    # ---- what it shows -----------------------------------------------------------------------
+    def _targets(self):
+        return self.tab.targets
+
+    def _cat_icon(self, tid):
+        return next((t["icon"] for t in self.tab.targets if t["id"] == tid), "apps")
+
+    def _cat_desc(self, tid, t):
+        names = [it["label"] for it in self.tab.data[tid]["items"]]
+        if len(names) == 1:
+            return names[0]
+        return f"{names[0]} and {plural(len(names) - 1, 'more program')}"
+
+    def _cat_right(self, tid, d):
+        kb = sum(it["size_kb"] for it in d["items"] if it["size_kb"])
+        return fmt_kb(kb) if kb else plural(len(d["items"]), "program")
+
+    def _item_sub(self, it):
+        return it["sub"]
+
+    def _item_right(self, tid, i, it):
+        if it["no_remove"]:
+            return "Can't be removed", None
+        return (fmt_kb(it["size_kb"]) if it["size_kb"] else ""), None
+
+    def _can_reveal(self, it):
+        return False
+
+    def _item_img(self, it, bg):
+        rgba = self.page.icons.get(it["pid"])
+        if not rgba:
+            return None
+        key = (it["pid"], bg)
+        img = self._imgs.get(key)
+        if img is None:
+            trim_icons(self._imgs)
+            img = self._imgs[key] = rgba_to_photo(self, rgba, self.page.icon_px, bg)
+        return img
+
+    def _rescan(self):
+        self.page.start_scan()
+
+    def _tip_text(self, what):
+        if what[0] == "hcopy" and not self._copied_now():
+            return "Copy this list"
+        return super()._tip_text(what)
+
+    def _copy_lines(self):
+        out = ["Orbit Uninstaller: installed programs", ""]
+        for t in self._cats():
+            items = self.tab.data[t["id"]]["items"]
+            out.append(f"{t['label']} ({len(items)})")
+            for it in items:
+                out.append(f"  {it['label']}  {fmt_kb(it['size_kb']) if it['size_kb'] else ''}".rstrip())
+            out.append("")
+        return out
+
+    VIEW_HEADS = {0: "Installed programs", 1: "Large programs", 2: "Recently installed"}
+
+    def _head_texts(self, cats, n_all):
+        pg = self.page
+        head = self.VIEW_HEADS.get(pg.view, "Installed programs")
+        if pg.scanning and not pg.scanned:
+            return "Reading installed programs\u2026", "This takes a moment."
+        q = self.tab.query
+        if q:
+            return head, (f"{plural(n_all, 'program')} match \u201c{q}\u201d" if cats
+                          else f"Nothing matches \u201c{q}\u201d")
+        if not cats:
+            return head, pg.rp_empty()
+        kb = sum(it["size_kb"] for t in cats for it in self.tab.data[t["id"]]["items"] if it["size_kb"])
+        return head, (f"{plural(n_all, 'program')} \u00b7 {fmt_kb(kb)}" if kb else plural(n_all, "program")) + \
+            " \u00b7 tick the ones to remove"
+
+    def _head_buttons(self):
+        pg = self.page
+        if not pg.scanned:
+            return []
+        tabs = pg._tabs()                                # [(label, icon, count)]
+        out = [((f"{label} \u00b7 {n}" if n is not None and i else label), f"view{i}")
+               for i, (label, _icon, n) in enumerate(tabs) if i != pg.view]
+        return out + [("Browse for an app", "browse")]
+
+    def _head_click(self, key):
+        pg = self.page
+        if key == "browse":
+            pg.browse_for_app()
+        elif key.startswith("view"):
+            pg.view, pg.sel_key = int(key[4:]), None
+            self.open.clear()
+            self._fold.clear()
+            self.offset, self.hover = 0.0, None
+            if len(self.tab.targets) == 1:               # (one card: shown open)
+                self.open.add(self.tab.targets[0]["id"])
+            self._rows()
+            self.redraw()
+
+    # (the count and the pill go by every ticked program, also those a search is hiding)
+    def _main_label(self, sel):
+        n = len(self.page.selected)
+        return f"Uninstall {plural(n, 'program')}" if n else "Uninstall"
+
+    def _main_ok(self, sel):
+        pg = self.page
+        return bool(pg.selected) and pg.enabled and not pg.scanning and not self.app.busy
+
+    def _foot_text(self, sel, n_all):
+        pg = self.page
+        kb = sum(pg.progs[i]["size_kb"] for i in pg.selected if i in pg.progs and pg.progs[i]["size_kb"])
+        n = len(pg.selected)
+        return f"{n} selected \u00b7 {fmt_kb(kb)}" if n and kb else f"{n} selected"
+
+    def _foot_links(self):
+        return [("None", "none")] if self.page.selected else []
+
+    def show_program(self, pid):
+        """Open the card a program is in and scroll it into view (Browse for an app)."""
+        for tid, d in self.tab.data.items():
+            for i, it in enumerate(d["items"]):
+                if it["pid"] == pid:
+                    self.open.add(tid)
+                    for kind, key, ry, _rh in self._rows():
+                        if kind == "item" and key == (tid, i):
+                            self.offset = float(max(0, ry - self.px(120)))
+                    self._clamp()
+                    self.redraw()
+                    return
+
+    def _right(self, e):
+        """Right-click a program: open its folder, or uninstall just that one."""
+        what = self._hit(e.x, e.y)
+        if not what or what[0] != "item":
+            return
+        tid, i = what[1]
+        it = self.tab.data[tid]["items"][i]
+        pg, c, m = self.page, self.app.c, self.menu_app
+        m.delete(0, "end")
+        m.configure(bg=c["surface2"], fg=c["text"], activebackground=blend(c["surface2"], c["text"], 0.12),
+                    activeforeground=c["text"], bd=0, font=(FONT, 10))
+        loc = it["location"]
+        m.add_command(label="Open its folder", state="normal" if loc and os.path.isdir(loc) else "disabled",
+                      command=lambda: os.startfile(loc))
+        if not it["no_remove"]:
+            live = pg.enabled and not pg.scanning and not self.app.busy
+            m.add_command(label="Uninstall just this one", state="normal" if live else "disabled",
+                          command=lambda: pg.uninstall_one(it["pid"]))
+        m.tk_popup(e.x_root, e.y_root)
 
 
 CLEAN_SHORT = {   # one line under each category's name in CleanSheet
@@ -30343,12 +30694,18 @@ class App(tk.Tk):
             if not panel.src.rp_busy():
                 panel.src.rp_rescan()
                 return "break"
+        for sheet in self._visible_in_page(CleanSheet):
+            sheet._rescan()
+            return "break"
         return "break"
 
     def _key_search(self):
         """Ctrl+F: the open page's search box."""
         for panel in self._visible_in_page(ResultsPanel):
             if panel.head.focus_search():
+                return "break"
+        for sheet in self._visible_in_page(UninstallSheet):
+            if sheet.focus_search():
                 break
         return "break"
 
