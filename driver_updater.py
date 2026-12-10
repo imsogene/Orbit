@@ -753,6 +753,9 @@ class _Gdip:
             "GdipCreateImageAttributes": (PVP,),
             "GdipSetImageAttributesColorMatrix": (VP, I, I, VP, VP, I),
             "GdipDisposeImageAttributes": (VP,),
+            "GdipCreateBitmapFromStream": (VP, PVP),
+            "GdipGetImageWidth": (VP, ctypes.POINTER(U)),
+            "GdipGetImageHeight": (VP, ctypes.POINTER(U)),
         }
         for name, args in sigs.items():
             f = getattr(dll, name)
@@ -789,6 +792,39 @@ class AAPainter:
         for q in painters:
             p.ops.extend(q.ops)
         return p
+
+    def shifted(self, dx, dy):
+        """A copy with every shape moved by (dx, dy)."""
+        def box(op, a=1):                    # x0, y0, x1, y1 from index a
+            return (op[a] + dx, op[a + 1] + dy, op[a + 2] + dx, op[a + 3] + dy)
+
+        def pts(v):
+            return tuple(v[i] + (dx if i % 2 == 0 else dy) for i in range(len(v)))
+        out = AAPainter()
+        for op in self.ops:
+            k = op[0]
+            if k == "rrect":
+                hole = op[10] and (*box(op[10], 0), op[10][4])
+                op = (k, *box(op), *op[5:10], hole)
+            elif k == "vgrad":
+                vee = op[8] and (op[8][0] + dy, op[8][1] + dy, op[8][2] + dx)
+                op = (k, *box(op), *op[5:8], vee)
+            elif k == "oval":
+                op = (k, *box(op), *op[5:9], op[9] and box(op[9], 0), op[10])
+            elif k == "radial":
+                op = (k, op[1] + dx, op[2] + dy, *op[3:6], op[6] + dx, op[7] + dy, op[8])
+            elif k == "rradial":
+                op = (k, *box(op), *op[5:8], op[8] + dx, op[9] + dy, op[10])
+            elif k == "ball":
+                op = (k, op[1] + dx, op[2] + dy, *op[3:])
+            elif k in ("arc", "pie"):
+                op = (k, *box(op), *op[5:])
+            elif k in ("line", "poly"):
+                op = (k, pts(op[1]), *op[2:])
+            elif k in ("sprite", "held"):
+                op = (k, op[1], op[2] + dx, op[3] + dy, *op[4:])
+            out.ops.append(op)
+        return out
 
     # ---- recording --------------------------------------------------------------------------
     def rrect(self, x0, y0, x1, y1, r, fill=None, outline=None, width=1.0, alpha=1.0, hole=None):
@@ -935,16 +971,22 @@ class AAPainter:
             return cls._sprites[key]
         hit: "list | None" = None
         try:
-            dec = png_rgba_decode(base64.b64decode(sprite_png(key)))
+            raw = base64.b64decode(sprite_png(key))
+            dec = cls._native_png(gp, raw)
+            if dec is None:
+                dec = png_rgba_decode(raw)
+                if dec:
+                    w, h, px = dec
+                    pre = bytearray(px)
+                    for i in range(3, len(pre), 4):
+                        a = pre[i]
+                        if a < 255:
+                            pre[i - 3] = pre[i - 3] * a // 255
+                            pre[i - 2] = pre[i - 2] * a // 255
+                            pre[i - 1] = pre[i - 1] * a // 255
+                    dec = w, h, pre
             if dec:
-                w, h, px = dec
-                pre = bytearray(px)
-                for i in range(3, len(pre), 4):
-                    a = pre[i]
-                    if a < 255:
-                        pre[i - 3] = pre[i - 3] * a // 255
-                        pre[i - 2] = pre[i - 2] * a // 255
-                        pre[i - 1] = pre[i - 1] * a // 255
+                w, h, pre = dec
                 buf = (ctypes.c_ubyte * len(pre)).from_buffer(pre)
                 bmp = ctypes.c_void_p()
                 if gp.CreateBitmapFromScan0(w, h, w * 4, 0x000E200B, buf, ctypes.byref(bmp)) == 0:
@@ -958,6 +1000,52 @@ class AAPainter:
             hit = None
         cls._sprites[key] = hit
         return hit
+
+    @staticmethod
+    def _native_png(gp, raw):
+        """(w, h, pixels) of PNG bytes decoded by Windows itself: premultiplied, red first (as
+        sprite_bitmap keeps them). About 50 times quicker than decoding in Python, which took
+        ~50 ms a planet and stalled the screen. None if it can't (then Python decodes it)."""
+        sh = ctypes.windll.shlwapi
+        sh.SHCreateMemStream.restype, sh.SHCreateMemStream.argtypes = ctypes.c_void_p, [ctypes.c_char_p, ctypes.c_uint]
+        stream = sh.SHCreateMemStream(raw, len(raw))
+        if not stream:
+            return None
+        src, dst, g, attrs = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        try:
+            if gp.CreateBitmapFromStream(stream, ctypes.byref(src)) != 0:
+                return None
+            w, h = ctypes.c_uint32(), ctypes.c_uint32()
+            gp.GetImageWidth(src, ctypes.byref(w))
+            gp.GetImageHeight(src, ctypes.byref(h))
+            w, h = w.value, h.value
+            if not w or not h:
+                return None
+            pre = bytearray(w * h * 4)
+            buf = (ctypes.c_ubyte * len(pre)).from_buffer(pre)
+            if gp.CreateBitmapFromScan0(w, h, w * 4, 0x000E200B, buf, ctypes.byref(dst)) != 0:
+                return None
+            gp.GetImageGraphicsContext(dst, ctypes.byref(g))
+            gp.SetCompositingMode(g, 1)                                # copy, don't blend
+            gp.SetInterpolationMode(g, 5)                              # nearest: 1:1
+            gp.SetPixelOffsetMode(g, 4)
+            m = [[0.0] * 5 for _ in range(5)]                          # red and blue swapped
+            m[0][2] = m[1][1] = m[2][0] = m[3][3] = m[4][4] = 1.0
+            gp.CreateImageAttributes(ctypes.byref(attrs))
+            gp.SetImageAttributesColorMatrix(attrs, 0, 1, (ctypes.c_float * 25)(*[v for r in m for v in r]), None, 0)
+            if gp.DrawImageRectRect(g, src, 0, 0, w, h, 0, 0, w, h, 2, attrs, None, None) != 0:
+                return None
+            del buf
+            return w, h, pre
+        finally:
+            for obj, free in ((attrs, gp.DisposeImageAttributes), (g, gp.DeleteGraphics), (dst, gp.DisposeImage),
+                              (src, gp.DisposeImage)):
+                if obj:
+                    free(obj)
+            release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(
+                ctypes.cast(ctypes.cast(stream, ctypes.POINTER(ctypes.c_void_p))[0],
+                            ctypes.POINTER(ctypes.c_void_p))[2])
+            release(stream)                                            # IUnknown::Release
 
     @staticmethod
     def _grey_matrix(grey, fade, bg):
@@ -1450,6 +1538,25 @@ class AALayer:
         return 0
 
 
+class AARowLayer(AALayer):
+    """An AALayer for one row of a scrolling list, given its box: the row is painted in its
+    own coordinates and the picture moved into place, so while the list scrolls an unchanged
+    row is never painted again (one picture the size of the list, painted afresh on every
+    scroll step, was most of a frame). Rows must not overlap."""
+
+    def flush(self):
+        if self.box is None:
+            return super().flush()
+        x0, y0, x1, y1 = self.box
+        dy = int(math.floor(y0))
+        p = self.p.shifted(0, -dy)
+        if not p.ops:
+            return
+        item = self.img.show(p, x0, y0 - dy, x1, y1 - dy, _hex_colour(self.cv, self.bg or self.cv.cget("bg")))
+        if dy:
+            self.cv.move(item, 0, dy)
+
+
 _AA_DEFERRED = {}               # (canvas, method name) -> (drawing call, args, kw), held while hidden
 
 
@@ -1508,22 +1615,56 @@ def aa_drawn(method):
     return wrapper
 
 
+def remembering_style(style):
+    """A ttk.Style whose configure() and map() skip options already set to the same value. A
+    section switch re-applies some 57 styles, of which ~23 don't change; every call that
+    reaches Tk costs a round trip and marks every ttk widget in the app for restyling."""
+    seen = {}                                # (kind, style name) -> {option: value}
+    raw_configure, raw_map = style.configure, style.map
+
+    def remembered(kind, raw):
+        def call(st, query_opt=None, **kw):
+            if query_opt is not None or not kw:
+                return raw(st, query_opt, **kw)          # (a question, not a change)
+            got = seen.setdefault((kind, st), {})
+            new = {k: v for k, v in kw.items() if k not in got or got[k] != v}
+            if not new:
+                return None
+            got.update(new)
+            return raw(st, **new)
+        return call
+    style.configure = remembered("c", raw_configure)
+    style.map = remembered("m", raw_map)
+    return style
+
+
 def paint_capsule(img, thickness, fg, bg):
     """Draw an anti-aliased vertical pill (a scrollbar thumb) centred in a PhotoImage,
     over a solid background colour. Used for the 9-slice scrollbar thumb images."""
     w, h = img.width(), img.height()
-    r = thickness / 2.0
-    cx, top, bot = w / 2.0, h / 2.0 - 0.5, h / 2.0 + 0.5      # the straight middle part
-    rows = []
-    for y in range(h):
-        py = y + 0.5
-        dy = top - py if py < top else (py - bot if py > bot else 0.0)
-        row = []
-        for x in range(w):
-            d = math.hypot(x + 0.5 - cx, dy)
-            row.append(blend(bg, fg, max(0.0, min(1.0, r - d + 0.5))))
-        rows.append("{" + " ".join(row) + "}")
-    img.put(" ".join(rows), to=(0, 0))
+    key = (w, h, thickness, fg, bg)
+    data = _CAPSULES.get(key)
+    if data is None:              # (pixel by pixel in Python: ~1.5 ms, so made once per look)
+        r = thickness / 2.0
+        cx, top, bot = w / 2.0, h / 2.0 - 0.5, h / 2.0 + 0.5      # the straight middle part
+        rows = []
+        for y in range(h):
+            py = y + 0.5
+            dy = top - py if py < top else (py - bot if py > bot else 0.0)
+            row = []
+            for x in range(w):
+                d = math.hypot(x + 0.5 - cx, dy)
+                row.append(blend(bg, fg, max(0.0, min(1.0, r - d + 0.5))))
+            rows.append("{" + " ".join(row) + "}")
+        if len(_CAPSULES) > 64:
+            _CAPSULES.clear()
+        data = _CAPSULES[key] = " ".join(rows)
+    if img.__dict__.get("_capsule") != key:     # (already showing it: nothing to do)
+        img.put(data, to=(0, 0))
+        img._capsule = key
+
+
+_CAPSULES = {}                  # (w, h, thickness, fg, bg) -> the pill's pixels, as Tk 'put' data
 
 
 class ModernProgress(tk.Canvas):
@@ -9710,7 +9851,7 @@ def clean_art_ok():
     """True if every category picture can be read (else the drawn tiles stand in)."""
     if not _CLEAN_ART_OK:
         try:
-            _CLEAN_ART_OK.append(all(png_rgba_decode(base64.b64decode(CLEANUP_ART[k]["icon"]["png"]))
+            _CLEAN_ART_OK.append(all(png_rgba_ok(base64.b64decode(CLEANUP_ART[k]["icon"]["png"]))
                                      for k in set(CLEAN_ART.values())))
         except Exception:
             _CLEAN_ART_OK.append(False)
@@ -10087,8 +10228,9 @@ class ResultsList(EnterAnim, DragScrollbar, tk.Canvas):
         hi = c.get("side_hi", c["accent"])
         sel = src.rp_selected()
         self._rows = []
-        y = -self.top
+        y = -round(self.top)                            # (rows on whole pixels: see _row_layer)
         c0, hair0, hi0, n_in = c, hair, hi, 0
+        drawn = set()
         for kind, key, h, data in lay:
             if y + h < 0 or y > H:                      # out of view: only its place is kept
                 self._rows.append((kind, key, y, y + h, data))
@@ -10100,127 +10242,16 @@ class ResultsList(EnterAnim, DragScrollbar, tk.Canvas):
                 n_in += 1
                 c, hair, hi = faded_palette(c0, base, a), blend(base, hair0, a), blend(base, hi0, a)
                 y += drop
-            cy = y + h / 2
-            hov = self.hover == (kind, key)
-            if kind == "all":
-                if hov:
-                    self.create_rectangle(0, y, W, y + h, fill=blend(base, c["text"], 0.03), outline="")
-                state, text = src.rp_all()
-                tx = px(22)
-                if state is not None:
-                    draw_tick_box(self, px(22), cy, px(20), state, c, px, bg=base)
-                    tx = px(56)
-                cols = self.panel.cols
-                xs = self._col_xs(W) if cols else {}
-                room = (xs[cols[0][1]][0] - px(16) if cols else W - px(70)) - tx
-                self.create_text(tx, cy, anchor="w", text=fit_text(text, self.f_n, room), font=self.f_n,
-                                 fill=c["text"])
-                for ctitle, ck, _w in cols or ():
-                    x, cw = xs[ck]
-                    if self.f_n.measure(ctitle) > cw - px(10):   # e.g. "Current version" -> "Current"
-                        ctitle = ctitle.split()[0]
-                    self.create_text(x, cy, anchor="w", text=fit_text(ctitle, self.f_n, cw - px(8)), font=self.f_n,
-                                     fill=blend(base, c["text"], 0.72))
-                rx, rr = W - px(32), px(15)
-                ready = not src.rp_busy()
-                self.create_oval(rx - rr, cy - rr, rx + rr, cy + rr, fill=base,
-                                 outline=blend(base, c["accent"], 0.55 if ready else 0.25), width=max(1.0, px(1.2)))
-                draw_info_icon(self, "refresh", rx, cy, px(16), blend(base, c["accent"], 1.0 if ready else 0.4))
-            elif kind == "group":
-                band = blend(base, c["text"], 0.1 if hov else 0.075)
-                self.create_rectangle(0, y, W, y + h, fill=band, outline="")
-                self.create_line(0, y, W, y, fill=hair, width=1)
-                x = px(22)
-                if data.get("tick") is not None:
-                    draw_tick_box(self, px(22), cy, px(20), data["tick"], c, px, bg=band)
-                    x = px(56)
-                draw_info_icon(self, data.get("icon", "grid"), x + px(9), cy, px(19), hi)
-                tx = x + px(32)
-                room = W - px(52) - tx                       # clear of the fold arrow
-                cw = self.f_em.measure(data["count"]) + px(8) if data.get("count") else 0
-                name = fit_text(data["name"], self.f_b, room - cw)
-                self.create_text(tx, cy, anchor="w", text=name, font=self.f_b, fill=c["text"])
-                if cw and self.f_b.measure(name) + cw <= room:
-                    self.create_text(tx + self.f_b.measure(name) + px(8), cy + px(1), anchor="w",
-                                     text=data["count"], font=self.f_em, fill=c["muted"])
-                draw_info_icon(self, "chev_right" if key in self.shut else "chev_down", W - px(30), cy, px(18), c["text"])
-            else:
-                on = key == sel
-                fill = (blend(base, c["accent"], 0.17) if on else
-                        blend(base, c["text"], 0.065 if hov else 0.04))
-                self.create_rectangle(0, y, W, y + h, fill=fill, outline="")
-                self.create_line(0, y, W, y, fill=hair, width=1)
-                if on:
-                    self.create_rectangle(0, y, px(3), y + h, fill=c["accent"], outline="")
-                if hov and self._kbd:                    # the keyboard cursor: a clear accent outline
-                    t = max(1.0, px(1.6))
-                    self.create_rectangle(px(3), y + px(3), W - px(3), y + h - px(3), outline=c["accent"], width=t)
-                if data.get("tick") is not None:
-                    draw_tick_box(self, px(58), cy, px(20), data["tick"], c, px, bg=fill)
-                tx = px(91)
-                if "img" in data:                            # the program's own icon (or its initial)
-                    isz = data.get("img_px") or px(28)
-                    ix = tx + isz / 2
-                    if data.get("img"):
-                        self.create_image(ix, cy, image=self._row_icon(key, data["img"], isz, fill))
-                    else:
-                        round_rect(self, ix - isz / 2, cy - isz / 2, ix + isz / 2, cy + isz / 2, px(7),
-                                   fill=blend(fill, c["accent"], 0.22), outline="")
-                        letter = next((ch for ch in data["title"] if ch.isalnum()), "?").upper()
-                        self.create_text(ix, cy, text=letter, font=self.f_b, fill=hi)
-                    tx += isz + px(13)
-                right_w = 0
-                more_w = 0
-                if data.get("more"):                         # the round "..." button
-                    mx, mr = W - px(34), px(15)
-                    hot = self.hot_more == key
-                    self.create_oval(mx - mr, cy - mr, mx + mr, cy + mr, fill=blend(fill, c["text"], 0.08 if hot else 0.0),
-                                     outline=blend(fill, c["text"], 0.75 if hot else 0.45), width=max(1.0, px(1.4)))
-                    for dx in (-px(5.5), 0, px(5.5)):
-                        dr = px(1.6)
-                        self.create_oval(mx + dx - dr, cy - dr, mx + dx + dr, cy + dr, fill=c["text"], outline="")
-                    more_w = px(self.MORE_W) - px(22)
-                cols = self.panel.cols if data.get("cols") is not None else None
-                if cols:                                     # a table row: a value under each column
-                    xs = self._col_xs(W)
-                    for _t, ck, _w in cols:
-                        v = data["cols"].get(ck)
-                        x, cw = xs[ck]
-                        if isinstance(v, tuple) and v and v[0] == "dots":
-                            _d, n, word = v
-                            step, r = px(13), px(3.8)
-                            for d in range(3):
-                                dx = x + r + d * step
-                                self.create_oval(dx - r, cy - r, dx + r, cy + r, outline="",
-                                                 fill=c["warn"] if d < n else blend(fill, c["text"], 0.2))
-                            wx = x + 2 * step + 2 * r + px(8)
-                            self.create_text(wx, cy, anchor="w", text=fit_text(word, self.f_n, x + cw - px(10) - wx),
-                                             font=self.f_n, fill=c["text"])
-                        elif v:
-                            self.create_text(x, cy, anchor="w", text=fit_text(str(v), self.f_n, cw - px(12)),
-                                             font=self.f_n, fill=c["text"])
-                    right_w = W - px(22) - more_w - (xs[cols[0][1]][0] - px(16))
-                elif data.get("switch") is not None:
-                    draw_switch(self, W - px(22) - px(38), cy, px(38), px(22), 1.0 if data["switch"] else 0.0, c, fill)
-                    right_w = px(38)
-                elif data.get("right"):
-                    col = c.get(data.get("right_col") or "", None) or blend(fill, c["text"], 0.85)
-                    right = fit_text(data["right"], self.f_sz, (W - tx) * 0.42)
-                    self.create_text(W - px(22) - more_w, cy, anchor="e", text=right, font=self.f_sz, fill=col)
-                    right_w = self.f_sz.measure(right)
-                room = W - px(22) - more_w - right_w - px(14) - tx
-                title_col = blend(fill, c["text"], 0.55) if data.get("dim") else c["text"]
-                if data.get("sub"):
-                    self.create_text(tx, cy - px(9), anchor="w", text=fit_text(data["title"], self.f_n, room),
-                                     font=self.f_n, fill=title_col)
-                    self.create_text(tx, cy + px(10), anchor="w", text=fit_text(data["sub"], self.f_s, room),
-                                     font=self.f_s, fill=blend(fill, c["muted"], 0.8))
-                else:
-                    self.create_text(tx, cy, anchor="w", text=fit_text(data["title"], self.f_n, room),
-                                     font=self.f_n, fill=title_col)
+            drawn.add((kind, key))
+            with self._row_layer((kind, key), 0, y, W, y + h, base):
+                self._draw_row(kind, key, h, data, y, W, c, base, hair, hi, sel)
             y = y_real
             self._rows.append((kind, key, y, y + h, data))
             y += h
+        imgs = self.__dict__.get("_row_imgs", {})
+        if len(imgs) > 80:                              # (rows long out of view: painted again if seen)
+            for k in [k for k in imgs if k not in drawn][:len(imgs) - 60]:
+                imgs.pop(k)
         c, hair, hi = c0, hair0, hi0
         if y < H:
             self.create_line(0, y, W, y, fill=hair, width=1)
@@ -10230,6 +10261,135 @@ class ResultsList(EnterAnim, DragScrollbar, tk.Canvas):
                     self.create_text(W / 2, y + px(50), text=msg, font=self.f_n, fill=c["muted"], width=W - px(40),
                                      justify="center")
         self._sb_draw(dict(c, surface=base), W, H)       # draggable scrollbar
+
+    def _row_layer(self, key, x0, y0, x1, y1, bg):
+        """One row's shapes in a picture of its own, kept while the row looks the same."""
+        imgs = self.__dict__.setdefault("_row_imgs", {})
+        img = imgs.get(key)
+        if img is None:
+            img = imgs[key] = AAImage(self)
+        return AARowLayer(self, img, bg, box=(x0, y0, x1, y1))
+
+    def _draw_row(self, kind, key, h, data, y, W, c, base, hair, hi, sel):
+        px, src = self.px, self.panel.src
+        cy = y + h / 2
+        hov = self.hover == (kind, key)
+        if kind == "all":
+            if hov:
+                self.create_rectangle(0, y, W, y + h, fill=blend(base, c["text"], 0.03), outline="")
+            state, text = src.rp_all()
+            tx = px(22)
+            if state is not None:
+                draw_tick_box(self, px(22), cy, px(20), state, c, px, bg=base)
+                tx = px(56)
+            cols = self.panel.cols
+            xs = self._col_xs(W) if cols else {}
+            room = (xs[cols[0][1]][0] - px(16) if cols else W - px(70)) - tx
+            self.create_text(tx, cy, anchor="w", text=fit_text(text, self.f_n, room), font=self.f_n,
+                             fill=c["text"])
+            for ctitle, ck, _w in cols or ():
+                x, cw = xs[ck]
+                if self.f_n.measure(ctitle) > cw - px(10):   # e.g. "Current version" -> "Current"
+                    ctitle = ctitle.split()[0]
+                self.create_text(x, cy, anchor="w", text=fit_text(ctitle, self.f_n, cw - px(8)), font=self.f_n,
+                                 fill=blend(base, c["text"], 0.72))
+            rx, rr = W - px(32), px(15)
+            ready = not src.rp_busy()
+            self.create_oval(rx - rr, cy - rr, rx + rr, cy + rr, fill=base,
+                             outline=blend(base, c["accent"], 0.55 if ready else 0.25), width=max(1.0, px(1.2)))
+            draw_info_icon(self, "refresh", rx, cy, px(16), blend(base, c["accent"], 1.0 if ready else 0.4))
+        elif kind == "group":
+            band = blend(base, c["text"], 0.1 if hov else 0.075)
+            self.create_rectangle(0, y, W, y + h, fill=band, outline="")
+            self.create_line(0, y, W, y, fill=hair, width=1)
+            x = px(22)
+            if data.get("tick") is not None:
+                draw_tick_box(self, px(22), cy, px(20), data["tick"], c, px, bg=band)
+                x = px(56)
+            draw_info_icon(self, data.get("icon", "grid"), x + px(9), cy, px(19), hi)
+            tx = x + px(32)
+            room = W - px(52) - tx                       # clear of the fold arrow
+            cw = self.f_em.measure(data["count"]) + px(8) if data.get("count") else 0
+            name = fit_text(data["name"], self.f_b, room - cw)
+            self.create_text(tx, cy, anchor="w", text=name, font=self.f_b, fill=c["text"])
+            if cw and self.f_b.measure(name) + cw <= room:
+                self.create_text(tx + self.f_b.measure(name) + px(8), cy + px(1), anchor="w",
+                                 text=data["count"], font=self.f_em, fill=c["muted"])
+            draw_info_icon(self, "chev_right" if key in self.shut else "chev_down", W - px(30), cy, px(18), c["text"])
+        else:
+            on = key == sel
+            fill = (blend(base, c["accent"], 0.17) if on else
+                    blend(base, c["text"], 0.065 if hov else 0.04))
+            self.create_rectangle(0, y, W, y + h, fill=fill, outline="")
+            self.create_line(0, y, W, y, fill=hair, width=1)
+            if on:
+                self.create_rectangle(0, y, px(3), y + h, fill=c["accent"], outline="")
+            if hov and self._kbd:                    # the keyboard cursor: a clear accent outline
+                t = max(1.0, px(1.6))
+                self.create_rectangle(px(3), y + px(3), W - px(3), y + h - px(3), outline=c["accent"], width=t)
+            if data.get("tick") is not None:
+                draw_tick_box(self, px(58), cy, px(20), data["tick"], c, px, bg=fill)
+            tx = px(91)
+            if "img" in data:                            # the program's own icon (or its initial)
+                isz = data.get("img_px") or px(28)
+                ix = tx + isz / 2
+                if data.get("img"):
+                    self.create_image(ix, cy, image=self._row_icon(key, data["img"], isz, fill))
+                else:
+                    round_rect(self, ix - isz / 2, cy - isz / 2, ix + isz / 2, cy + isz / 2, px(7),
+                               fill=blend(fill, c["accent"], 0.22), outline="")
+                    letter = next((ch for ch in data["title"] if ch.isalnum()), "?").upper()
+                    self.create_text(ix, cy, text=letter, font=self.f_b, fill=hi)
+                tx += isz + px(13)
+            right_w = 0
+            more_w = 0
+            if data.get("more"):                         # the round "..." button
+                mx, mr = W - px(34), px(15)
+                hot = self.hot_more == key
+                self.create_oval(mx - mr, cy - mr, mx + mr, cy + mr, fill=blend(fill, c["text"], 0.08 if hot else 0.0),
+                                 outline=blend(fill, c["text"], 0.75 if hot else 0.45), width=max(1.0, px(1.4)))
+                for dx in (-px(5.5), 0, px(5.5)):
+                    dr = px(1.6)
+                    self.create_oval(mx + dx - dr, cy - dr, mx + dx + dr, cy + dr, fill=c["text"], outline="")
+                more_w = px(self.MORE_W) - px(22)
+            cols = self.panel.cols if data.get("cols") is not None else None
+            if cols:                                     # a table row: a value under each column
+                xs = self._col_xs(W)
+                for _t, ck, _w in cols:
+                    v = data["cols"].get(ck)
+                    x, cw = xs[ck]
+                    if isinstance(v, tuple) and v and v[0] == "dots":
+                        _d, n, word = v
+                        step, r = px(13), px(3.8)
+                        for d in range(3):
+                            dx = x + r + d * step
+                            self.create_oval(dx - r, cy - r, dx + r, cy + r, outline="",
+                                             fill=c["warn"] if d < n else blend(fill, c["text"], 0.2))
+                        wx = x + 2 * step + 2 * r + px(8)
+                        self.create_text(wx, cy, anchor="w", text=fit_text(word, self.f_n, x + cw - px(10) - wx),
+                                         font=self.f_n, fill=c["text"])
+                    elif v:
+                        self.create_text(x, cy, anchor="w", text=fit_text(str(v), self.f_n, cw - px(12)),
+                                         font=self.f_n, fill=c["text"])
+                right_w = W - px(22) - more_w - (xs[cols[0][1]][0] - px(16))
+            elif data.get("switch") is not None:
+                draw_switch(self, W - px(22) - px(38), cy, px(38), px(22), 1.0 if data["switch"] else 0.0, c, fill)
+                right_w = px(38)
+            elif data.get("right"):
+                col = c.get(data.get("right_col") or "", None) or blend(fill, c["text"], 0.85)
+                right = fit_text(data["right"], self.f_sz, (W - tx) * 0.42)
+                self.create_text(W - px(22) - more_w, cy, anchor="e", text=right, font=self.f_sz, fill=col)
+                right_w = self.f_sz.measure(right)
+            room = W - px(22) - more_w - right_w - px(14) - tx
+            title_col = blend(fill, c["text"], 0.55) if data.get("dim") else c["text"]
+            if data.get("sub"):
+                self.create_text(tx, cy - px(9), anchor="w", text=fit_text(data["title"], self.f_n, room),
+                                 font=self.f_n, fill=title_col)
+                self.create_text(tx, cy + px(10), anchor="w", text=fit_text(data["sub"], self.f_s, room),
+                                 font=self.f_s, fill=blend(fill, c["muted"], 0.8))
+            else:
+                self.create_text(tx, cy, anchor="w", text=fit_text(data["title"], self.f_n, room),
+                                 font=self.f_n, fill=title_col)
 
 
 class ResultsDetail(tk.Canvas):
@@ -13996,6 +14156,7 @@ class ScanOrb(tk.Canvas):
         self._job = self._move = None
         self._circle, self._hits = (0, 0, 0), []
         self._abort, self.abort_hover = None, False      # Abort Scan button box, hovered?
+        self._stowed = None                              # the results under it, unmapped (see stow)
         self._fonts, self._sizes = {}, {}
         self.f_small = tkfont.Font(root=self, family=FONT, size=10)
         self.f_chip = tkfont.Font(root=self, family=HEAD, size=9, weight="bold")
@@ -14214,8 +14375,61 @@ class ScanOrb(tk.Canvas):
         if covered and f is not None:
             f.reveal(-1, 0.30, 18)
 
+    # The results under a resting planet screen can't be seen, but while they stay mapped Tk
+    # lays them out and paints them every time their page opens: up to half of a page
+    # switch. So while its page is away they are taken off ("stowed") and put back as the
+    # screen lifts.
+    def _covering(self):
+        try:
+            return (self.mode == "idle" and self._move is None and self.winfo_manager() == "place"
+                    and int(self.place_info().get("y", "0") or 0) == 0)
+        except (tk.TclError, ValueError):
+            return False
+
+    def stow(self):
+        if self._stowed is not None or self.HEADLESS or not self._covering():
+            return
+        got = []
+        for c in self.host.winfo_children():
+            m = c.winfo_manager() if c is not self else ""
+            if m in ("pack", "grid"):
+                info = c.pack_info() if m == "pack" else c.grid_info()
+                info.pop("in", None)
+                got.append((c, m, info))
+        for c, m, _info in got:
+            (c.pack_forget if m == "pack" else c.grid_forget)()
+        self._stowed = got
+
+    def unstow(self):
+        """Put the stowed results back (unless the page has laid out its own since)."""
+        got, self._stowed = self._stowed, None
+        if not got:
+            return
+        if any(c is not self and c.winfo_manager() for c in self.host.winfo_children()):
+            return
+        for c, m, info in got:
+            try:
+                (c.pack if m == "pack" else c.grid)(**info)
+            except tk.TclError:
+                pass
+        self.host.update_idletasks()              # (laid out before the screen lifts off them)
+
+    @classmethod
+    def stow_all(cls, root):
+        """Stow under every planet screen in root that isn't on screen (a page just left;
+        every closed page after start-up)."""
+        todo = [root]
+        while todo:
+            w = todo.pop()
+            if isinstance(w, cls):
+                if not w.winfo_viewable():
+                    w.stow()
+            else:
+                todo.extend(w.winfo_children())
+
     def lift_away(self):
         """Lift the screen off, revealing the results underneath: it glides up and fades."""
+        self.unstow()
         self.mode = "hidden"
         self.on_cover(False)
         self._results_up(True)
@@ -23079,6 +23293,25 @@ def png_rgba_decode(raw):
     return w, h, out
 
 
+def png_rgba_ok(raw):
+    """True if png_rgba_decode could read these bytes (checked without unpacking the pixels,
+    which in Python takes a moment per picture)."""
+    ihdr, idat = None, []
+    try:
+        for typ, data in _png_chunks(raw):
+            if typ == b"IHDR":
+                ihdr = struct.unpack(">IIBBBBB", data[:13])
+            elif typ == b"IDAT":
+                idat.append(data)
+        if not ihdr or ihdr[2:5] != (8, 6, 0) or ihdr[6] != 0:
+            return False
+        data = zlib.decompress(b"".join(idat))
+    except (struct.error, zlib.error, ValueError):
+        return False
+    w, h = ihdr[0], ihdr[1]
+    return len(data) >= h * (1 + w * 4) and all(data[y * (1 + w * 4)] <= 4 for y in range(h))
+
+
 def png_rgba_encode(w, h, pixels, level=6):
     """An RGBA PNG (no row filters) from raw pixels (level 0: stored, quickest to make and read)."""
     stride = w * 4
@@ -25370,7 +25603,9 @@ class StatusPage(tk.Canvas):
         self.q_entry.pack(fill="both", expand=True)
         self._q.trace_add("write", lambda *_a: self._on_query())
         self.q_entry.bind("<Escape>", lambda _e: self._close_search())
-        self.bind("<Configure>", lambda _e: self.redraw())
+        # (a section switch both recolours and resizes it: drawn once, when it has settled)
+        self.bind("<Configure>", lambda e: (e.width, e.height) != self.__dict__.get("_drawn_size")
+                  and self.redraw_soon())
         self.bind("<MouseWheel>", self._wheel)
         self.bind("<Motion>", self._motion)
         self.bind("<Leave>", lambda _e: self._set_hover(None))
@@ -25386,7 +25621,7 @@ class StatusPage(tk.Canvas):
 
     def apply_colors(self, _c=None):
         trim_icons(self._imgs)                   # (keyed by the colour they are blended onto)
-        self.redraw()
+        self.redraw_soon()                       # (after the section switch's new layout: once)
 
     # ---- on screen or not -----------------------------------------------------------------------
     def _on_visible(self, shown):
@@ -25397,7 +25632,11 @@ class StatusPage(tk.Canvas):
             if w is not None:
                 w.fast_sensors = True
                 w._sensor_at = 0.0
-            threading.Thread(target=self._slow_reads, daemon=True).start()
+            # (PowerShell and powercfg each visit competed with the page opening: at most once a minute)
+            now = time.monotonic()
+            if now - self.__dict__.get("_slow_t", -1e9) > 60:
+                self._slow_t = now
+                threading.Thread(target=self._slow_reads, daemon=True).start()
             # (the counters and the first reading wait until the page has slid in: the switch
             # itself stays quick)
             self._job = self.after(120, self._first_sample)
@@ -25476,30 +25715,63 @@ class StatusPage(tk.Canvas):
 
     # ---- the 1-second tick -----------------------------------------------------------------------
     def _sample(self):
+        """Read the PC's numbers in the background (about 5 ms of system calls), then draw them
+        here: the sun keeps turning smoothly through each second's update."""
         self._job = None
+        if not self.visible:
+            return
+        self._job = self.after(self.INTERVAL_MS, self._sample)    # (a steady beat)
+        if self.__dict__.get("_reading"):
+            return
+        self._reading = True
+        want_drive = self.drive is None or int(time.time()) % 5 == 0
+
+        def work():
+            try:
+                raw, err = self._read(want_drive), None
+            except Exception as exc:
+                raw, err = None, exc
+            self.app.ui(lambda: self._sampled(raw, err))
+        threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _read(want_drive):
+        """The raw readings (any thread)."""
+        raw = {"cpu": cpu_times(), "cores": core_times(), "mem": memory_status(), "battery": battery_status()}
+        if want_drive:
+            sysd = os.environ.get("SystemDrive", "C:").upper()
+            ds = list_drives()
+            raw["drive"] = next((d for d in ds if d["letter"] == sysd), ds[0] if ds else None)
+        raw["snap"], raw["t"] = process_snapshot(), time.perf_counter()
+        return raw
+
+    def _sampled(self, raw, err):
+        self._reading = False
         if not self.visible:
             return
         adopt_counters(self)
         try:
-            self._sample_once()
+            if err is not None:
+                raise err
+            self._sample_once(raw)
         except Exception as exc:
             self.app.log(f"Status page: couldn't read: {exc}")
         self.redraw()
-        self._job = self.after(self.INTERVAL_MS, self._sample)
 
-    def _sample_once(self):
-        cur = cpu_times()
+    def _sample_once(self, raw=None):
+        raw = raw or self._read(self.drive is None or int(time.time()) % 5 == 0)
+        cur = raw["cpu"]
         if self._prev_cpu is not None:
             self.cpu = usage_from(self._prev_cpu, cur)
             self.cpu_hist = (self.cpu_hist + [self.cpu])[-60:]
             self.cpu_avg = self.cpu if self.cpu_avg is None else 0.85 * self.cpu_avg + 0.15 * self.cpu
         self._prev_cpu = cur
-        cores = core_times()
+        cores = raw["cores"]
         if self._prev_cores is not None and len(self._prev_cores) == len(cores):
             self.cores = [usage_from(a, b) for a, b in zip(self._prev_cores, cores)]
         self._prev_cores = cores
         self.rates = self.counters.collect() if self.counters else {}
-        self.mem = memory_status()
+        self.mem = raw["mem"]
         self.mem_hist = (self.mem_hist + [self.mem["pct"]])[-60:]
         g = (self.sensors.get("gpus") or [None])[0]
         gl = g.get("load") if g else None
@@ -25511,18 +25783,14 @@ class StatusPage(tk.Canvas):
         self.up_hist = (self.up_hist + [self.rates.get("net_up") or 0.0])[-40:]
         io = (self.rates.get("disk_read") or 0.0) + (self.rates.get("disk_write") or 0.0)
         self.io_hist = (self.io_hist + [io])[-40:]
-        self.battery = battery_status()
+        self.battery = raw["battery"]
         if self.battery:
             self.bat_hist = (self.bat_hist + [self.battery["pct"]])[-40:]
-        if self.drive is None or int(time.time()) % 5 == 0:
-            sysd = os.environ.get("SystemDrive", "C:").upper()
-            ds = list_drives()
-            self.drive = next((d for d in ds if d["letter"] == sysd), ds[0] if ds else None)
-        self._sample_procs()
+        if "drive" in raw:
+            self.drive = raw["drive"]
+        self._sample_procs(raw["snap"], raw["t"])
 
-    def _sample_procs(self):
-        snap = process_snapshot()
-        t = time.perf_counter()
+    def _sample_procs(self, snap, t):
         ncpu = max(1, os.cpu_count() or 1)
         prev, dt = self._prev_snap, t - self._prev_t
         rows = []
@@ -25677,19 +25945,30 @@ class StatusPage(tk.Canvas):
 
     def _set_plan(self, guid):
         active, _n, plans = self.plan
-        if guid == active or guid not in plans:
+        if guid == active or guid not in plans or self.__dict__.get("_plan_busy"):
             return
-        rc, out, err = run_cmd(["powercfg", "/setactive", guid], timeout=10)
-        if rc != 0:
-            messagebox.showwarning("Power plan", f"Windows didn't switch the power plan: {(err or out).strip()}",
-                                   parent=self.app)
-        else:
-            self.app.log(f"Power plan set to {plans[guid]}")
-        try:
-            self.plan = read_power_plans()
-        except Exception:
-            pass
+        self._plan_busy = True
+        self.plan = (guid, plans[guid], plans)          # (shown chosen at once; powercfg runs behind)
         self.redraw()
+
+        def work():                                      # (two powercfg runs: ~30 ms, off the UI thread)
+            rc, out, err = run_cmd(["powercfg", "/setactive", guid], timeout=10)
+            try:
+                plan = read_power_plans()
+            except Exception:
+                plan = None
+
+            def done():
+                self._plan_busy = False
+                if rc != 0:
+                    messagebox.showwarning("Power plan", f"Windows didn't switch the power plan: {(err or out).strip()}",
+                                           parent=self.app)
+                else:
+                    self.app.log(f"Power plan set to {plans[guid]}")
+                self.plan = plan or ((active, _n, plans) if rc != 0 else self.plan)
+                self.redraw()
+            self.app.ui(done)
+        threading.Thread(target=work, daemon=True).start()
 
     # ---- drawing --------------------------------------------------------------------------------------
     def _tint(self, key, bg):
@@ -25774,6 +26053,7 @@ class StatusPage(tk.Canvas):
         W, H = self.winfo_width(), self.winfo_height()
         if not c or W < 300 or H < 200:
             return
+        self._drawn_size = (W, H)
         px = self.px
         self.configure(bg=c["bg"])
         self._hits = []
@@ -25793,10 +26073,23 @@ class StatusPage(tk.Canvas):
                 fn(x0, y0, x0 + cw, y0 + ch, c)
         self._d_table(0, 2 * (ch + gap), W, H - px(2), c)
 
+    def _sub(self, name, bg):
+        """A picture of its own, inside a card, for the part that changes each second (a
+        chart, the table's CPU bars): a new reading repaints just that, not the whole card.
+        It sits under the text, over the card; it must not overlap another one."""
+        imgs = self.__dict__.setdefault("_aa_sub", {})
+        img = imgs.get(name)
+        if img is None:
+            img = imgs[name] = AAImage(self)
+        return AALayer(self, img, bg)
+
     def redraw_soon(self):
         """redraw, once, at the next quiet moment (a burst of wheel turns draws only once)."""
         if not self.__dict__.get("_redraw_job"):
             def go():
+                # (after a section switch the layout settles over several idle steps: let them
+                # finish, so it is drawn once at its final size; the job stays set meanwhile)
+                self.update_idletasks()
                 self._redraw_job = None
                 self.redraw()
             self._redraw_job = self.after_idle(go)
@@ -25860,10 +26153,11 @@ class StatusPage(tk.Canvas):
         step = (gx1 - gx0) / n
         bw = max(1.0, step - max(1.0, min(px(4), step * 0.18)))
         busy, calm = ("#3d82d6" if _luma(card) < 0.5 else "#2f6fc0"), self._tint("cpu", card)
-        for i, v in enumerate(vals):
-            bx = gx0 + i * step
-            h = max(px(2), (gy1 - gy0) * min(1.0, v / 60.0))
-            self.create_rectangle(bx, gy1 - h, bx + bw, gy1, fill=busy if v >= 12 else calm, outline="")
+        with self._sub("cpu", card):
+            for i, v in enumerate(vals):
+                bx = gx0 + i * step
+                h = max(px(2), (gy1 - gy0) * min(1.0, v / 60.0))
+                self.create_rectangle(bx, gy1 - h, bx + bw, gy1, fill=busy if v >= 12 else calm, outline="")
         cores = self.specs.get("cores")
         bits = [self._state(self.cpu), f"{cores} cores" if cores else f"{n} threads", f"{self.nproc} processes"]
         self._foot(x0 + px(24), self._fy(y0, y1), " · ".join(bits), card, c)
@@ -25875,7 +26169,8 @@ class StatusPage(tk.Canvas):
         card, col = self._card(x0, y0, x1, y1, "gpu", "gpu", "GPU", f"{temp:.0f}°C" if temp is not None else "", c)
         v = self.gpu
         self._big(x0 + px(24), self._by(y0, y1), "—" if v is None else f"{v:.0f}", "" if v is None else "%", card, c)
-        self._area(x0 + px(24), *self._chart_y(y0, y1)[:1], x1 - px(24), self._chart_y(y0, y1)[1], self.gpu_hist, 100, col, card, fill=False)
+        with self._sub("gpu", card):
+            self._area(x0 + px(24), *self._chart_y(y0, y1)[:1], x1 - px(24), self._chart_y(y0, y1)[1], self.gpu_hist, 100, col, card, fill=False)
         name = (self.specs.get("gpus") or [""])[0]
         name = re.sub(r"^(NVIDIA|AMD|Intel\(R\)|Intel)\s+(GeForce\s+)?", "", name).strip()
         bits = [self._state(v or 0.0)]
@@ -25892,7 +26187,8 @@ class StatusPage(tk.Canvas):
         chip = "Pressure normal" if pct < 75 else "Pressure high" if pct < 90 else "Pressure critical"
         card, col = self._card(x0, y0, x1, y1, "memory", "memory", "MEMORY", chip if m else "", c)
         self._big(x0 + px(24), self._by(y0, y1), f"{pct:.0f}", "%", card, c)
-        self._area(x0 + px(24), *self._chart_y(y0, y1)[:1], x1 - px(24), self._chart_y(y0, y1)[1], self.mem_hist, 100, col, card)
+        with self._sub("mem", card):
+            self._area(x0 + px(24), *self._chart_y(y0, y1)[:1], x1 - px(24), self._chart_y(y0, y1)[1], self.mem_hist, 100, col, card)
         sw = self.rates.get("swap")
         foot = fmt_bytes(m["used"]) if m else "…"
         foot += f" · {sw:.0f}% swap" if sw is not None else ""
@@ -25904,11 +26200,12 @@ class StatusPage(tk.Canvas):
                                "Charging" if b["charging"] else "Plugged in" if b["plugged"] else "On battery", c)
         self._big(x0 + px(24), self._by(y0, y1), str(b["pct"]), "%", card, c)
         r, cx, cy = px(20), x1 - px(40), y0 + px(66)        # a ring round the battery, filled to the charge
-        self.create_oval(cx - r, cy - r, cx + r, cy + r, outline=blend(card, c["text"], 0.1), width=px(3))
-        self.create_arc(cx - r, cy - r, cx + r, cy + r, start=90, extent=-3.59 * b["pct"], style="arc",
-                        outline=col, width=px(3))
-        draw_status_icon(self, "battery", cx, cy, px(16), blend(card, c["text"], 0.7))
-        self._area(x0 + px(24), *self._chart_y(y0, y1)[:1], x1 - px(24), self._chart_y(y0, y1)[1], self.bat_hist, 100, col, card)
+        with self._sub("battery", card):
+            self.create_oval(cx - r, cy - r, cx + r, cy + r, outline=blend(card, c["text"], 0.1), width=px(3))
+            self.create_arc(cx - r, cy - r, cx + r, cy + r, start=90, extent=-3.59 * b["pct"], style="arc",
+                            outline=col, width=px(3))
+            draw_status_icon(self, "battery", cx, cy, px(16), blend(card, c["text"], 0.7))
+            self._area(x0 + px(24), *self._chart_y(y0, y1)[:1], x1 - px(24), self._chart_y(y0, y1)[1], self.bat_hist, 100, col, card)
         s = b["secs_left"]
         left = f"{s // 3600}:{s % 3600 // 60:02d} left" if s else ("charging" if b["charging"] else "")
         self._foot(x0 + px(24), self._fy(y0, y1), ("On battery" if not b["plugged"] else "Plugged in")
@@ -25922,8 +26219,9 @@ class StatusPage(tk.Canvas):
         rd, wr = self.rates.get("disk_read") or 0.0, self.rates.get("disk_write") or 0.0
         num, unit = split_rate(rd + wr)
         self._big(x0 + px(24), self._by(y0, y1), num, unit, card, c)
-        self._area(x0 + px(24), *self._chart_y(y0, y1)[:1], x1 - px(24), self._chart_y(y0, y1)[1], self.io_hist,
-                   max(self.io_hist + [1024.0 * 1024]) * 1.15, col, card)
+        with self._sub("disk", card):
+            self._area(x0 + px(24), *self._chart_y(y0, y1)[:1], x1 - px(24), self._chart_y(y0, y1)[1], self.io_hist,
+                       max(self.io_hist + [1024.0 * 1024]) * 1.15, col, card)
         self._foot(x0 + px(24), self._fy(y0, y1), f"Read {fmt_rate(rd)} · Write {fmt_rate(wr)}", card, c)
 
     def _d_free(self, x0, y0, x1, y1, c):
@@ -25936,10 +26234,11 @@ class StatusPage(tk.Canvas):
         self._big(x0 + px(24), self._by(y0, y1), num, unit, card, c)
         by, bx0, bx1 = self._chart_y(y0, y1)[1] - px(4), x0 + px(24), x1 - px(24)
         h = px(10)
-        self.create_line(bx0 + h / 2, by, bx1 - h / 2, by, fill=blend(card, c["text"], 0.08), width=h,
-                         capstyle="round")
-        fx = bx0 + h / 2 + (bx1 - bx0 - h) * min(1.0, d["pct"] / 100)
-        self.create_line(bx0 + h / 2, by, fx, by, fill=col, width=h, capstyle="round")
+        with self._sub("free", card):
+            self.create_line(bx0 + h / 2, by, bx1 - h / 2, by, fill=blend(card, c["text"], 0.08), width=h,
+                             capstyle="round")
+            fx = bx0 + h / 2 + (bx1 - bx0 - h) * min(1.0, d["pct"] / 100)
+            self.create_line(bx0 + h / 2, by, fx, by, fill=col, width=h, capstyle="round")
         self._foot(x0 + px(24), self._fy(y0, y1), f"{self._gb(d['used'])} used · {d['pct']:.0f}%", card, c)
 
     @staticmethod
@@ -25953,9 +26252,10 @@ class StatusPage(tk.Canvas):
         num, unit = split_rate(self.rates.get("net_down"))
         self._big(x0 + px(24), self._by(y0, y1), num, unit, card, c)
         top = max(self.net_hist + self.up_hist + [64.0 * 1024]) * 1.15
-        self._area(x0 + px(24), *self._chart_y(y0, y1)[:1], x1 - px(24), self._chart_y(y0, y1)[1], self.net_hist, top, col, card)
-        self._area(x0 + px(24), *self._chart_y(y0, y1)[:1], x1 - px(24), self._chart_y(y0, y1)[1], self.up_hist, top,
-                   self._tint("health", c["bg"]), card, fill=False, width=max(1.2, px(1.3)))
+        with self._sub("net", card):
+            self._area(x0 + px(24), *self._chart_y(y0, y1)[:1], x1 - px(24), self._chart_y(y0, y1)[1], self.net_hist, top, col, card)
+            self._area(x0 + px(24), *self._chart_y(y0, y1)[:1], x1 - px(24), self._chart_y(y0, y1)[1], self.up_hist, top,
+                       self._tint("health", c["bg"]), card, fill=False, width=max(1.2, px(1.3)))
         self._foot(x0 + px(24), self._fy(y0, y1), f"Upload {fmt_rate(self.rates.get('net_up'))}", card, c)
         if self.ip:
             self._foot(x1 - px(24), self._fy(y0, y1), self.ip, card, c, anchor="e")
@@ -26034,12 +26334,37 @@ class StatusPage(tk.Canvas):
         if not rows:
             self.create_text((x0 + x1) / 2, top + px(40), text="Reading programs…" if not self.procs else
                              "No programs match your search.", font=fv, fill=dim)
-        for i, r in enumerate(rows[self.top_row:self.top_row + fit]):
-            cy = top + i * rh + rh / 2
-            self.create_line(L, cy - px(9), L, cy + px(9), fill=blend(card, c["text"], 0.12), width=max(1, px(2)))
+        shown = [(top + i * rh + rh / 2, r) for i, r in enumerate(rows[self.top_row:self.top_row + fit])]
+        ix, mx, tw, bx1 = L + px(14), x1 - px(26), px(64), xs["cpu"] - px(48)
+        # Three narrow columns of shapes, each a picture of its own (they don't overlap): a
+        # new reading repaints only the CPU bars, a scroll or a pointed-at row the rest.
+        with self._sub("t_left", card):
+            for cy, r in shown:
+                self.create_line(L, cy - px(9), L, cy + px(9), fill=blend(card, c["text"], 0.12), width=max(1, px(2)))
+                path = self.paths.get(r["pid"], "")
+                if not (self.icons.get(path) if path else None):
+                    round_rect(self, ix + px(2), cy - isz / 2 + px(2), ix + isz - px(2), cy + isz / 2 - px(2), px(4),
+                               fill=blend(card, c["text"], 0.14), outline="")
+        with self._sub("t_bars", card):                  # the CPU bar, then (below) its number
+            for cy, r in shown:
+                self.create_line(bx1 - tw, cy, bx1, cy, fill=blend(card, c["text"], 0.1), width=px(5), capstyle="round")
+                frac = min(1.0, r["cpu"] / 25.0)
+                if frac > 0.01:
+                    self.create_line(bx1 - tw, cy, bx1 - tw + max(px(2), tw * frac), cy,
+                                     fill=blend(card, c["text"], 0.72), width=px(5), capstyle="round")
+        with self._sub("t_dots", card):
+            rr = max(1.2, px(1.6))
+            for cy, r in shown:
+                hot = self.hover == ("more", r["pid"])
+                if hot:
+                    round_rect(self, mx - px(13), cy - px(11), mx + px(13), cy + px(11), px(8),
+                               fill=blend(card, c["text"], 0.08), outline="")
+                for dx in (-px(6), 0, px(6)):
+                    self.create_oval(mx + dx - rr, cy - rr, mx + dx + rr, cy + rr, fill=c["text"] if hot else dim,
+                                     outline="")
+        for cy, r in shown:
             path = self.paths.get(r["pid"], "")
             rgba = self.icons.get(path) if path else None
-            ix = L + px(14)
             if rgba:
                 key = (path, card)
                 img = self._imgs.get(key)
@@ -26048,31 +26373,12 @@ class StatusPage(tk.Canvas):
                         self._imgs.clear()
                     img = self._imgs[key] = rgba_to_photo(self, rgba, isz, card)
                 self.create_image(ix + isz / 2, cy, image=img)
-            else:
-                round_rect(self, ix + px(2), cy - isz / 2 + px(2), ix + isz - px(2), cy + isz / 2 - px(2), px(4),
-                           fill=blend(card, c["text"], 0.14), outline="")
             name = fit_text(self._label(r), fn, xs["mem"] - px(110) - (ix + isz + px(12)))
             self.create_text(ix + isz + px(12), cy, text=name, anchor="w", font=fn, fill=c["text"])
             self.create_text(xs["mem"], cy, text=fmt_bytes(r["mem"]), anchor="e", font=fv, fill=c["text"])
-            tw = px(64)                                   # the CPU bar, then its number
-            bx1 = xs["cpu"] - px(48)
-            self.create_line(bx1 - tw, cy, bx1, cy, fill=blend(card, c["text"], 0.1), width=px(5), capstyle="round")
-            frac = min(1.0, r["cpu"] / 25.0)
-            if frac > 0.01:
-                self.create_line(bx1 - tw, cy, bx1 - tw + max(px(2), tw * frac), cy,
-                                 fill=blend(card, c["text"], 0.72), width=px(5), capstyle="round")
             self.create_text(xs["cpu"], cy, text=f"{r['cpu']:.1f}", anchor="e", font=fv, fill=c["text"])
             self.create_text(xs["thr"], cy, text=str(r["thr"]), anchor="e", font=fv, fill=c["text"])
             self.create_text(xs["pid"], cy, text=str(r["pid"]), anchor="e", font=fv, fill=c["text"])
-            mx = x1 - px(26)
-            hot = self.hover == ("more", r["pid"])
-            if hot:
-                round_rect(self, mx - px(13), cy - px(11), mx + px(13), cy + px(11), px(8),
-                           fill=blend(card, c["text"], 0.08), outline="")
-            rr = max(1.2, px(1.6))
-            for dx in (-px(6), 0, px(6)):
-                self.create_oval(mx + dx - rr, cy - rr, mx + dx + rr, cy + rr, fill=c["text"] if hot else dim,
-                                 outline="")
             self._hits.append((mx - px(14), cy - rh / 2, mx + px(14), cy + rh / 2, ("more", r["pid"])))
 
 
@@ -28291,7 +28597,7 @@ class App(tk.Tk):
     # ---- layout -----------------------------------------------------------
     def _build(self):
         px = self.px
-        self.style = ttk.Style(self)
+        self.style = remembering_style(ttk.Style(self))
         self.style.theme_use("clam")
         for tab_style in ("TNotebook.Tab", "Top.TNotebook.Tab"):
             self.style.layout(tab_style, [])    # PillTabs draws the tab buttons instead
@@ -28595,6 +28901,7 @@ class App(tk.Tk):
         self.palette = CommandPalette(self)            # Ctrl+K from anywhere
         self.after(50, self.restore_saved_results)     # Startup: what it found last time
         self.after(1500, self.prewarm_planets)         # every page's planet, ready before it is opened
+        self.after(2500, lambda: ScanOrb.stow_all(self))   # (the results under closed pages' planets)
         self.bind("<Configure>", lambda e: e.widget is self and self._prewarm_soon(), add="+")
         self.bind_all("<Control-k>", self.palette.toggle)
         self.bind_all("<Control-K>", self.palette.toggle)
@@ -28910,11 +29217,16 @@ class App(tk.Tk):
     def _on_nav_change(self, _event=None):
         """Keep the page heading in step with the selected sidebar item."""
         self._nav_changes += 1
-        self.after_idle(aa_flush)               # (also after this handler: whatever it redraws)
-        aa_flush()                              # the page now open paints what it put off while hidden
+        left, self._open_page = self.__dict__.get("_open_page"), self.top_nb.select()
+        if left and left != self._open_page:                # (its covered results: off till it's back)
+            try:
+                ScanOrb.stow_all(self.nametowidget(left))
+            except (KeyError, tk.TclError):
+                pass
         try:
             title = self.top_nb.tab(self.top_nb.select(), "text")
         except tk.TclError:
+            aa_flush()
             return
         self.page_title.configure(
             text=f"Welcome back, {windows_display_name()}" if title == "Dashboard" else title)
@@ -28926,6 +29238,11 @@ class App(tk.Tk):
             self._recolor_page()                    # (colours put off by an earlier section change)
             if title == "Startup Apps":                # (Updates has its planet and Scan again)
                 self.after(300, lambda t=title: self._auto_check(t))
+        # The page now open paints what it put off while hidden: only now, in the section's own
+        # colours and with the sub-tab bar settled (before, a page was drawn in the last
+        # section's colours, again in its own, and once more when the bar left: three times).
+        aa_flush()
+        self.after_idle(aa_flush)               # (also after this handler: whatever it redraws)
         sub = {"Drivers": "Scan, review and update drivers. You choose what gets installed.",
                "Cleanup": "Free up disk space: clean temp files and caches now, or scan deeper for clutter.",
                "Uninstaller": "Remove programs you no longer need.",
@@ -29084,6 +29401,7 @@ class App(tk.Tk):
         sub.set_owner(page if hasattr(page, "seg_tools") else None)
         if len(pages) > 1:
             sub.show(pages, title)
+        had_bar = bool(sub.winfo_manager())
         self._sub_tabs_fit()
         if sec != self.section:
             self.section = sec
@@ -29091,6 +29409,10 @@ class App(tk.Tk):
                 self.apply_theme(self.theme, lazy=True)   # the section's tint (other pages: when opened)
         elif getattr(self, "c", None):
             self.section_bar._draw()
+        if bool(sub.winfo_manager()) != had_bar:
+            # The bar came or went: lay the page out at its new size now (after its new colours),
+            # so what it put off is drawn once, at that size, not again when the size catches up
+            self.update_idletasks()
         job = getattr(self, "_learn_job", None)        # (once the page has settled)
         if job is not None:
             self.after_cancel(job)
@@ -29472,6 +29794,10 @@ class App(tk.Tk):
                 sp._backdrop_px(bg)                    # (its opaque frames: the backdrop...
             elif sp is not None and bg and name not in RINGED and sp._q not in sp.__dict__.get("_getters_op", {}):
                 sp._getter_opaque(sp._q)               # ...and their lookup, a step each)
+            elif sp is not None and name in RINGED and ("planet_" + name, "ring_top") not in AAPainter._sprites:
+                AAPainter.sprite_bitmap(_Gdip.api(), ("planet_" + name, "ring_top"))   # (the rings: read...
+            elif sp is not None and name in RINGED and (name, size, round(ring_tilt(sp), 4)) not in _RING_PHOTOS:
+                ring_photos(w, name, size, ring_tilt(sp))     # ...then made at the tilt shown first)
             elif sp is not None or PlanetSpin._made[(name, size)].failed:
                 jobs.pop(0)
         except (tk.TclError, KeyError):
@@ -30380,9 +30706,15 @@ class App(tk.Tk):
     # ---- thread -> UI plumbing -------------------------------------------
     def _pump(self):
         """Run screen updates queued by background threads. It reschedules itself no matter what:
-        one failing update must never stop all the later ones."""
+        one failing update must never stop all the later ones. About 8 ms of them at a time: a
+        pile of them (a scan's results arriving) is spread over frames, not one long stall."""
+        more = False
         try:
+            end = time.perf_counter() + 0.008
             for _ in range(1000):
+                if time.perf_counter() > end:
+                    more = not self.ui_queue.empty()
+                    break
                 try:
                     fn = self.ui_queue.get_nowait()
                 except queue.Empty:
@@ -30393,7 +30725,7 @@ class App(tk.Tk):
                     self.report_error("a screen update", *sys.exc_info())
             self._watch_task()
         finally:
-            self.after(100, self._pump)
+            self.after(5 if more else 100, self._pump)
 
     def ui(self, fn):
         self.ui_queue.put(fn)
