@@ -662,6 +662,14 @@ def set_window_blur(win, enabled, tint_hex, alpha):
         return False
 
 
+def trim_icons(cache, keep=300):
+    """A recolour: icon pictures are keyed by the colour they are blended onto, so the old
+    ones are only dropped when there are many (a section switch that keeps the colours then
+    doesn't make every icon again)."""
+    if len(cache) > keep:
+        cache.clear()
+
+
 def blend(c1, c2, t):
     """Mix two #rrggbb colours (t=0 gives c1, t=1 gives c2)."""
     a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
@@ -5515,8 +5523,8 @@ class UninstallTab(ttk.Frame):
         self.panel.apply_colors(c)
         self.orb._draw()
         self.divider.configure(bg=blend(c["surface"], c["border"], 0.9))
-        self.list._imgs.clear()
-        self.pane._imgs.clear()
+        trim_icons(self.list._imgs)                  # (keyed by colour: kept unless many)
+        trim_icons(self.pane._imgs)
         self._draw_controls()
         self.list.redraw()
         self.pane.redraw()
@@ -8943,7 +8951,7 @@ class StartupTab(ttk.Frame):
 
     def configure_tags(self, c):
         if self.sheet is not None:
-            self.sheet._imgs.clear()                 # icons are blended onto the old colours
+            trim_icons(self.sheet._imgs)             # (keyed by the colour they are blended onto)
             self.sheet.redraw()
             fill = blend(c["bg"], c["text"], 0.07)
             self.seg_entry.configure(bg=fill)
@@ -8958,7 +8966,7 @@ class StartupTab(ttk.Frame):
         except tk.TclError:
             self.hint.configure(bg=c["surface2"], fg=c["muted"])
         self._update_hint()
-        self.list._imgs.clear()                      # icons are blended onto the old colours
+        trim_icons(self.list._imgs)                  # (keyed by the colour they are blended onto)
         self._render()
         self.orb._draw()
 
@@ -13229,6 +13237,8 @@ class PlanetSpin:
     _made = collections.OrderedDict()   # (name, size) -> PlanetSpin, least recently used first
     MADE_KEEP = 18                    # (every page's planet, and a few sizes more)
     _ROWS = {}                        # name -> its map's rows (the same at every size: shared)
+    _ROWS2 = {}                       # name -> the same rows, each twice over (slid with one slice)
+    backdrop: "str | None" = None     # '#rrggbb' behind it, when nothing else is: frames go opaque
 
     @classmethod
     def get(cls, master, name, size):
@@ -13514,14 +13524,42 @@ class PlanetSpin:
         if want != self._q:
             self._get, self._q, self._shift = self._getter(want), want, None
         fade = self.__dict__.get("fade", 1.0)
-        if shift == self._shift and fade == self.__dict__.get("_fade_drawn", 1.0):
+        # Opaque when it can be: what is round the disc (the still picture over the backdrop
+        # colour) is baked into the frame, which Tk then reads as plain RGB, several times
+        # quicker than a PNG with alpha. Not while fading or held (each tip would need its own
+        # lookup made), nor for a ringed planet (its rings show round the disc).
+        bd = None
+        if self.backdrop and fade >= 1.0 and not getattr(self, "dragging", False) and self.name not in RINGED:
+            bd = self._backdrop_px(self.backdrop)
+        opaque = bd is not None
+        if shift == self._shift and fade == self.__dict__.get("_fade_drawn", 1.0) \
+                and opaque == self.__dict__.get("_opaque", False):
             return
-        self._shift, self._fade_drawn = shift, fade
+        self._shift, self._fade_drawn, self._opaque = shift, fade, opaque
         # The map, slid along by shift, as one block of 4-byte pixels; the lookup picks the
         # disc's pixels out of it in C (a block of bytes, not a list of every pixel: a third of
-        # the time, and about the same whatever the map's size).
-        s4 = shift * 4
-        block = b"".join([b"\0\0\0\0"] + [row[s4:] + row[:s4] for row in self._rows])
+        # the time, and about the same whatever the map's size). Each row is kept twice over,
+        # so sliding it is one slice.
+        s4, W4 = shift * 4, W * 4
+        rows2 = PlanetSpin._ROWS2.get(self.name)
+        if rows2 is None or len(rows2) != len(self._rows):
+            rows2 = PlanetSpin._ROWS2[self.name] = [r + r for r in self._rows]
+        if opaque:
+            block = b"".join([bd] + [r[s4:s4 + W4] for r in rows2])
+            px = array.array("I", self._getter_opaque(self._q)(memoryview(block).cast("I"))).tobytes()
+            S = self._S
+            rgb = bytearray(S * S * 3)
+            rgb[0::3], rgb[1::3], rgb[2::3] = px[0::4], px[1::4], px[2::4]
+            data = b"P6 %d %d 255\n" % (S, S) + bytes(rgb)
+            try:
+                if self.__dict__.get("photo_op") is None:
+                    self.photo_op = tk.PhotoImage(master=self.master, format="ppm", data=data)
+                else:                                   # ('put' replaces the pixels in place)
+                    self.master.tk.call(self.photo_op.name, "put", data, "-format", "ppm")
+            except tk.TclError:
+                self.backdrop = None
+            return
+        block = b"".join([b"\0\0\0\0"] + [r[s4:s4 + W4] for r in rows2])
         px = array.array("I", self._get(memoryview(block).cast("I"))).tobytes()
         if fade < 1.0:                                  # (fading in: every pixel's alpha scaled)
             px = scale_alpha(px, fade)
@@ -13558,10 +13596,47 @@ class PlanetSpin:
             ph = got[k] = tk.PhotoImage(master=self.master, data=png_rgba_encode(w, h, scale_alpha(rgba, k), 0))
         return ph
 
+    def current(self):
+        """The picture the last frame went into (the opaque one or the see-through one)."""
+        return self.photo_op if self.__dict__.get("_opaque") and self.__dict__.get("photo_op") else self.photo
+
+    def _backdrop_px(self, bg):
+        """The still picture laid over colour bg, cropped to this spinner's square (RGBA bytes,
+        all opaque): what shows round the turning disc when a frame is drawn opaque. Both
+        pictures are centred on the same point, so the crop starts size//2 - S//2 in (as Tk
+        places a centred picture)."""
+        got = self.__dict__.get("_bd")
+        if got is not None and got[0] == bg:
+            return got[1]
+        size, S = self.size, self._S
+        full = art_pixels(("planet_" + self.name, "art"), size, size, under=bg)
+        out = None
+        if full is not None:
+            o = size // 2 - S // 2
+            if o >= 0 and o + S <= size:
+                out = b"".join(bytes(full[((o + j) * size + o) * 4:((o + j) * size + o + S) * 4]) for j in range(S))
+        self._bd = (bg, out)
+        return out
+
+    def _getter_opaque(self, q):
+        """The lookup for an opaque frame: as the see-through one, but a pixel off the disc takes
+        its own place in the backdrop (which comes first in the block) and the map comes after."""
+        import operator
+        got = self.__dict__.setdefault("_getters_op", {})
+        get = got.get(q)
+        if get is None:
+            n = self._S * self._S
+            tab = [t for t in self._tables[q] if t != 1]
+            get = operator.itemgetter(*[n + t - 2 if t else k for k, t in enumerate(tab)])
+            if len(got) >= 3:
+                got.clear()
+            got[q] = get
+        return get
+
     def draw(self, cv, cx, cy):
         """Put the turning planet and its light on canvas cv, centred at (cx, cy)."""
         self.frame()
-        cv.create_image(cx, cy, image=self.photo)
+        cv.create_image(cx, cy, image=self.current())
         cv.create_image(cx, cy, image=self.shade)
 
 
@@ -13637,16 +13712,21 @@ def planet_photo(master, name, size):
     return photo
 
 
-def art_pixels(key, w, h):
+def art_pixels(key, w, h, under=None):
     """A baked picture (sprite_png key) scaled to w x h by GDI+ (bicubic), as RGBA bytes (red
-    first, not premultiplied), or None."""
+    first, not premultiplied), or None. under: a '#rrggbb' colour to lay it over (the result is
+    then opaque)."""
     try:
         gp = _Gdip.api()
         levels = AAPainter.sprite_bitmap(gp, key)
         if not levels:
             return None
         src = next((lv for lv in reversed(levels) if lv[2] >= w), levels[0])
-        buf = (ctypes.c_ubyte * (w * h * 4))()
+        if under:
+            fill = bytes((int(under[1:3], 16), int(under[3:5], 16), int(under[5:7], 16), 255))
+            buf = (ctypes.c_ubyte * (w * h * 4)).from_buffer_copy(fill * (w * h))
+        else:
+            buf = (ctypes.c_ubyte * (w * h * 4))()
         bmp, g = ctypes.c_void_p(), ctypes.c_void_p()
         # 32bpp ARGB, not premultiplied: GDI+ undoes the premultiply itself (in C, not a Python loop)
         if gp.CreateBitmapFromScan0(w, h, w * 4, 0x0026200A, buf, ctypes.byref(bmp)) != 0:
@@ -14213,13 +14293,44 @@ class ScanOrb(tk.Canvas):
             tv *= max(0.0, 1.0 - dt * 1.6) if anim else 0.0
             self.tilt_v = tv if abs(tv) > 0.01 else 0.0
         visible = self.winfo_viewable()
-        if visible:
+        if visible and not self._quick_frame():
             self._draw()
         if self.mode in ("scan", "finish", "clean") or (anim and abs(self.turn_v) > 0.01) \
                 or getattr(self, "_grab", None) is not None or getattr(self, "tilt_v", 0.0):
             self._job = self.after(frame_delay(self.t0, self.FRAME_MS) if visible else 200, self._tick)
         elif self.mode == "idle" and (anim or self.busy_here()):
             self._job = self.after(frame_delay(self.t0, self.FRAME_MS) if visible else 500, self._tick)
+
+    def _quick_key(self, w, h, c):
+        """Everything besides the planet's turn and bob that the resting screen is drawn from."""
+        return (w, h, c["bg"], self.app.theme, self.mode, self.hov, self.hover, self.abort_hover, self.note,
+                self.app.busy, self._can_scan(), self.busy_here(), self.__dict__.get("_lift"),
+                self.__dict__.get("_intro"), getattr(self, "tilt_a", 0.0), self._grab is not None)
+
+    def _quick_frame(self):
+        """At rest, when only the planet has moved (turned, bobbed) since the screen was last
+        drawn: its picture is turned in place and its items moved, instead of the whole screen
+        being drawn again (Tk then repaints only the planet's square). False: draw it all."""
+        q = self.__dict__.get("_quick")
+        c = getattr(self.app, "c", None)
+        if q is None or c is None or self.mode != "idle":
+            return False
+        key, cy, spin, shown, pc0 = q
+        if key != self._quick_key(self.winfo_width(), self.winfo_height(), c):
+            return False
+        t = self.t if windows_animations_on() else 0.0
+        pc = cy + math.sin(t * 2 * math.pi / 7.0) * self.px(5)    # (the bob, as _draw_three)
+        spin.turn = PlanetSpin.START.get(self.PLANET, 0.0) + getattr(self, "turn_a", 0.0)
+        spin.tilt = getattr(self, "tilt_a", 0.0)
+        spin.dragging = False
+        spin.frame()
+        if spin.current() is not shown:                 # (it changed picture: draw it all)
+            return False
+        if pc != pc0:
+            self.move("planet", 0, pc - pc0)
+            self._quick = (key, cy, spin, shown, pc)
+            self._circle = (self._circle[0], pc, self._circle[2])
+        return True
 
     def _advance(self, now, dt, anim):
         """Move the shown percentage towards the real progress (never faster than
@@ -14287,6 +14398,7 @@ class ScanOrb(tk.Canvas):
             return
         self.delete("all")
         self._hits = []
+        self._quick = None
         c = getattr(self.app, "c", None)
         w, h = self.winfo_width(), self.winfo_height()
         if not c or w < 80 or h < 80:
@@ -14451,7 +14563,7 @@ class ScanOrb(tk.Canvas):
                 sp = PlanetSpin.get(self, self.PLANET, size)   # so nothing jumps when it is fully in
                 if sp is not None:
                     sp.turn, sp.tilt, sp.dragging = PlanetSpin.START.get(self.PLANET, 0.0), 0.0, False
-                    sp.fade = k
+                    sp.fade, sp.backdrop = k, None
                     sp.frame()
                 draw_rings(self, self.PLANET, size, cx, pc, False, ring_tilt(sp), fade=k)
                 self.create_image(cx, pc, image=still)
@@ -14478,9 +14590,13 @@ class ScanOrb(tk.Canvas):
                 spin.turn = PlanetSpin.START.get(self.PLANET, 0.0) + getattr(self, "turn_a", 0.0)
                 spin.tilt = getattr(self, "tilt_a", 0.0)
                 spin.dragging = getattr(self, "_grab", None) is not None
+                spin.backdrop = bg                      # (only the plain sky is round it)
                 spin.draw(self, cx, pc)
             draw_rings(self, self.PLANET, size, cx, pc, True, ring_tilt(spin))
             rings_ahead(self, self.PLANET, size, spin)
+            if spin is not None and self.mode == "idle":   # (see _quick_frame)
+                self.addtag_all("planet")
+                self._quick = (self._quick_key(w, h, c), cy, spin, spin.current(), pc)
         self._circle = (cx, pc, R)
         f_big = self._font("d3big", px(30))
         f_meta = self._font("d3meta", px(13), bold=False)
@@ -25221,7 +25337,7 @@ class StatusPage(tk.Canvas):
     samples only the sun's picture changes."""
 
     INTERVAL_MS = 1000
-    SPIN_MS = 40
+    SPIN_MS = 16                  # (the sun turns at the screen's pace)
     COLS = (("name", "NAME"), ("mem", "MEM"), ("cpu", "% CPU"), ("thr", "THREADS"), ("pid", "PID"))
     TINTS = {"health": "#56d3a1", "cpu": "#5cc08b", "gpu": "#e3955a", "memory": "#e6c27a", "battery": "#4fc48c",
              "drive": "#4fc48c", "free": "#6e9be6", "net": "#5d93e6", "power": "#e3955a"}
@@ -25269,7 +25385,7 @@ class StatusPage(tk.Canvas):
         return f
 
     def apply_colors(self, _c=None):
-        self._imgs.clear()                       # icons are blended onto the old colours
+        trim_icons(self._imgs)                   # (keyed by the colour they are blended onto)
         self.redraw()
 
     # ---- on screen or not -----------------------------------------------------------------------
@@ -25350,7 +25466,9 @@ class StatusPage(tk.Canvas):
                 self._sun = sp
                 self.redraw()
         if sp is not None and windows_animations_on():
-            self.turn += 2 * math.pi / 30 * self.SPIN_MS / 1000
+            now = time.perf_counter()               # (by the clock: a late frame doesn't slow it)
+            self.turn += 2 * math.pi / 30 * min(0.1, now - self.__dict__.get("_spin_t", now))
+            self._spin_t = now
             sp.turn = PlanetSpin.START.get("sun", 0.0) + self.turn
             sp.tilt = 0.0
             sp.frame()
@@ -25470,7 +25588,7 @@ class StatusPage(tk.Canvas):
 
     def _wheel(self, e):
         self.top_row = max(0, self.top_row - int(e.delta / 120) * 3)
-        self.redraw()
+        self.redraw_soon()
 
     def _on_query(self):
         self.query, self.top_row = self._q.get(), 0
@@ -25664,10 +25782,24 @@ class StatusPage(tk.Canvas):
         ch = max(px(140), min(px(200), (H - 2 * gap) * 0.27))
         draw = (self._d_health, self._d_cpu, self._d_gpu, self._d_mem,
                 self._d_battery if self.battery else self._d_disk, self._d_free, self._d_net, self._d_power)
+        # each card in a picture of its own: scrolling or pointing at the table repaints just
+        # the table's part, and each second's new readings only the cards whose charts moved
+        imgs = self.__dict__.setdefault("_aa_cards", [])
+        while len(imgs) < len(draw):
+            imgs.append(AAImage(self))
         for i, fn in enumerate(draw):
             x0, y0 = (i % 4) * (cw + gap), (i // 4) * (ch + gap)
-            fn(x0, y0, x0 + cw, y0 + ch, c)
+            with AALayer(self, imgs[i], c["bg"]):
+                fn(x0, y0, x0 + cw, y0 + ch, c)
         self._d_table(0, 2 * (ch + gap), W, H - px(2), c)
+
+    def redraw_soon(self):
+        """redraw, once, at the next quiet moment (a burst of wheel turns draws only once)."""
+        if not self.__dict__.get("_redraw_job"):
+            def go():
+                self._redraw_job = None
+                self.redraw()
+            self._redraw_job = self.after_idle(go)
 
     def _d_health(self, x0, y0, x1, y1, c):
         px = self.px
@@ -25690,6 +25822,7 @@ class StatusPage(tk.Canvas):
         if photo is not None:
             self.create_image(cx, cy, image=photo)
         if self._sun is not None:
+            self._sun.backdrop = card                  # (only the card's plain fill round it)
             self._sun.draw(self, cx, cy)
 
     def _health(self):
@@ -26719,7 +26852,7 @@ class AnalyzeView(tk.Canvas):
     its size). Click a folder (in the list or the treemap) to open it; the path goes back up.
     Right-click anything for Explorer or the Recycle Bin."""
 
-    SPIN_MS, ZOOM_S = 40, 0.32
+    SPIN_MS, ZOOM_S = 16, 0.32
 
     def __init__(self, tab):
         tk.Canvas.__init__(self, tab, highlightthickness=0, bd=0, takefocus=1)
@@ -26760,7 +26893,9 @@ class AnalyzeView(tk.Canvas):
                 self._spin = sp
                 self.redraw()
         if self._spin is not None and windows_animations_on():
-            self._turn += 2 * math.pi / 24 * self.SPIN_MS / 1000
+            now = time.perf_counter()
+            self._turn += 2 * math.pi / 24 * min(0.1, now - self.__dict__.get("_spin_t", now))
+            self._spin_t = now
             self._spin.turn = PlanetSpin.START.get(self.tab.PLANET, 0.0) + self._turn
             self._spin.tilt = 0.0
             self._spin.frame()
@@ -26939,6 +27074,7 @@ class AnalyzeView(tk.Canvas):
         if photo is not None:
             self.create_image(cx, pc, image=photo)
         if self._spin is not None and self._spin.size == size:
+            self._spin.backdrop = bg                   # (the plain panel round it)
             self._spin.draw(self, cx, pc)
         elif self._spin is not None:
             self._spin = None
@@ -29330,7 +29466,13 @@ class App(tk.Tk):
         w, name, size = jobs[0]
         try:
             planet_photo(w, name, size)
-            if PlanetSpin.get(w, name, size) is not None or PlanetSpin._made[(name, size)].failed:
+            sp = PlanetSpin.get(w, name, size)
+            bg = (getattr(self, "c", None) or {}).get("bg")
+            if sp is not None and bg and name not in RINGED and sp.__dict__.get("_bd", (None,))[0] != bg:
+                sp._backdrop_px(bg)                    # (its opaque frames: the backdrop...
+            elif sp is not None and bg and name not in RINGED and sp._q not in sp.__dict__.get("_getters_op", {}):
+                sp._getter_opaque(sp._q)               # ...and their lookup, a step each)
+            elif sp is not None or PlanetSpin._made[(name, size)].failed:
                 jobs.pop(0)
         except (tk.TclError, KeyError):
             jobs.pop(0)
