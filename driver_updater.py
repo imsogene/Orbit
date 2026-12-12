@@ -4483,6 +4483,7 @@ def wheel_glide(w, step, room, attr="offset", redraw=None, bounce=False):
 
 
 SB_IDLE_S, SB_FADE_S = 0.9, 0.35          # a scrollbar left alone: how long it stays, then fades
+SB_IN_S = 0.14                            # ...and how long it takes to fade in when it appears
 SQUASH_MAX = 22                            # logical px a thumb can squash by at most
 
 
@@ -4569,17 +4570,39 @@ class DragScrollbar:
 
     def _sb_alpha(self):
         """1 while the scrollbar is in use (scrolled lately, pointed at, dragged), fading to 0
-        after it has been left alone for SB_IDLE_S."""
+        after it has been left alone for SB_IDLE_S. It fades in over SB_IN_S when it appears."""
+        now = time.perf_counter()
+        shown = self.__dict__.get("_sb_shown", -99.0)
+        k_in = min(1.0, (now - shown) / SB_IN_S) if windows_animations_on() else 1.0
         if self._sb_hover or self._sb_drag is not None:
-            return 1.0
-        k = time.perf_counter() - self.__dict__.get("_sb_seen", -99.0) - SB_IDLE_S
-        return 1.0 if k <= 0 else max(0.0, 1.0 - k / SB_FADE_S)
+            return k_in
+        k = now - self.__dict__.get("_sb_seen", -99.0) - SB_IDLE_S
+        return k_in if k <= 0 else max(0.0, 1.0 - k / SB_FADE_S) * k_in
 
     def _sb_poke(self):
         """The list was just scrolled: show the scrollbar, and fade it away once left alone."""
-        self._sb_seen = time.perf_counter()
+        now = time.perf_counter()
+        if self._sb_alpha() <= 0.02:                     # (it was gone: it fades in again)
+            self._sb_shown = now
+            self._sb_fade_in()
+        self._sb_seen = now
         if self.__dict__.get("_sb_fade_job") is None:
             self._sb_fade_job = self.after(int(SB_IDLE_S * 1000) + 20, self._sb_fade)
+
+    def _sb_fade_in(self):
+        """A few frames while it fades in (the list may not redraw on its own meanwhile)."""
+        if not windows_animations_on() or self.__dict__.get("_sb_in_job"):
+            return
+
+        def frame():
+            self._sb_in_job = None
+            try:
+                self.redraw()
+            except tk.TclError:
+                return
+            if time.perf_counter() - self.__dict__.get("_sb_shown", -99.0) < SB_IN_S:
+                self._sb_in_job = self.after(16, frame)
+        self._sb_in_job = self.after(16, frame)
 
     def _sb_fade(self):
         self._sb_fade_job = None
@@ -4662,14 +4685,15 @@ class DragScrollbar:
         if a <= 0:                                       # (left alone: faded away)
             return
         active = self._sb_hover or self._sb_drag is not None
+        hv = pill_hover(self, "_sb", active, self.redraw)          # (eased: it widens and darkens)
+        dv = pill_hover(self, "_sb_drag", self._sb_drag is not None, self.redraw)
         surf = c["surface"]
-        if active:                                       # faint track while it can be grabbed
+        if hv > 0.01:                                    # faint track while it can be grabbed
             round_rect(self, W - px(14), px(2), W - px(2), H - px(2), px(6),
-                       fill=blend(surf, c["muted"], 0.10), outline="")
-        x0 = W - (px(13) if active else px(11))          # (medium: 8 px, 10 while pointed at)
-        round_rect(self, x0, ty + px(2), W - px(3), ty + th - px(2), px(5) if active else px(4),
-                   fill=blend(surf, c["muted"], (0.75 if self._sb_drag is not None else 0.6 if active else 0.5) * a),
-                   outline="")
+                       fill=blend(surf, c["muted"], 0.10 * hv), outline="")
+        x0 = W - px(11) - px(2) * hv                     # (medium: 8 px, 10 while pointed at)
+        round_rect(self, x0, ty + px(2), W - px(3), ty + th - px(2), px(4) + px(1) * hv,
+                   fill=blend(surf, c["muted"], (0.5 + 0.1 * hv + 0.15 * dv) * a), outline="")
 
 
 UNINST_BUCKETS = (("big", "More than 1 GB", 1 << 20), ("mid", "100 MB – 1 GB", 100 << 10),
@@ -6879,7 +6903,8 @@ class UpdatesSheet(DragScrollbar, tk.Canvas):
         px = self.px
         bw, bh = self.f_btn.measure(label) + px(40), px(32)
         hot = self.hover is not None and self.hover[0] == what[0] and self.hover[1] is what[1]
-        fill = blend(bg, acc, (0.22 if hot else 0.14) if enabled else 0.07)
+        hv = pill_hover(self, ("pill", what[0], id(what[1])), hot and enabled, self.redraw)
+        fill = blend(bg, acc, (0.14 + 0.08 * hv) if enabled else 0.07)
         round_rect(self, x1 - bw, cy - bh / 2, x1, cy + bh / 2, bh / 2, fill=fill, outline="")
         self.create_text(x1 - bw / 2, cy, text=label, font=self.f_btn,
                          fill=acc if enabled else blend(bg, acc, 0.45))
@@ -6927,9 +6952,10 @@ class UpdatesSheet(DragScrollbar, tk.Canvas):
                                  font=self.f_count, fill=dim)
                 if owner is not None:
                     hot = self.hover is not None and self.hover[0] == "all" and self.hover[1] is owner
+                    hv = pill_hover(self, ("all", id(owner)), hot, self.redraw)
                     ink = acc if not busy else blend(bg, acc, 0.45)
                     self.create_text(R, hy, text="Update All", anchor="e", font=self.f_btn,
-                                     fill=blend(ink, c["text"], 0.25) if hot else ink)
+                                     fill=blend(ink, c["text"], 0.25 * hv))
                     if not busy:
                         tw = self.f_btn.measure("Update All")
                         self._hits.append((R - tw - px(4), hy - px(12), R + px(4), hy + px(12), ("all", owner)))
@@ -6943,9 +6969,10 @@ class UpdatesSheet(DragScrollbar, tk.Canvas):
                         + ", ".join(names[:3]) + (" and more" if len(rows) > 3 else "")) if len(rows) > 1 else \
                     f"1 {name} update: {names[0]}"
                 hot = self.hover is not None and self.hover[0] == "more" and self.hover[1] is t
+                hv = pill_hover(self, ("more", id(t)), hot, self.redraw)
                 tw = min(self.f_head.measure(text), R - L - px(160))
                 self.create_text(L, cy, text=fit_text(text, self.f_head, R - L - px(160)), anchor="w",
-                                 font=self.f_head, fill=c["text"] if hot else faint)
+                                 font=self.f_head, fill=blend(faint, c["text"], hv))
                 ax, s = L + tw + px(16), px(5)
                 if t.label in self.open:
                     self.create_line(ax - s, cy - s * 0.4, ax, cy + s * 0.6, ax + s, cy - s * 0.4, fill=faint,
@@ -6956,9 +6983,10 @@ class UpdatesSheet(DragScrollbar, tk.Canvas):
                 self._hits.append((L, y + px(6), ax + px(10), y + h - px(6), ("more", t)))
                 if t._selectable():
                     hot2 = self.hover is not None and self.hover[0] == "all" and self.hover[1] is t
+                    hv2 = pill_hover(self, ("all", id(t)), hot2, self.redraw)
                     ink = acc if not busy else blend(bg, acc, 0.45)
                     self.create_text(R, cy, text="Update All", anchor="e", font=self.f_btn,
-                                     fill=blend(ink, c["text"], 0.25) if hot2 else ink)
+                                     fill=blend(ink, c["text"], 0.25 * hv2))
                     if not busy:
                         uw = self.f_btn.measure("Update All")
                         self._hits.append((R - uw - px(4), cy - px(12), R + px(4), cy + px(12), ("all", t)))
@@ -9031,9 +9059,12 @@ class StartupSheet(DragScrollbar, tk.Canvas):
                 dim = busy or e["id"] in tab.inflight
                 hot = self.hover == ("switch", e["id"]) and not dim
                 self._switch(R - sw, cy, sw, sh, self._pos(e), c, bg, dim)
-                if hot:                                   # a faint ring under the pointer
-                    round_rect(self, R - sw - px(3), cy - sh / 2 - px(3), R + px(3), cy + sh / 2 + px(3),
-                               sh / 2 + px(3), fill="", outline=blend(bg, c["text"], 0.18), width=1)
+                rv = pill_hover(self, ("switch", e["id"]), hot, self.redraw)
+                if rv > 0.02:                             # a faint ring under the pointer (eased in and out)
+                    g = px(1.5) * rv
+                    round_rect(self, R - sw - px(1.5) - g, cy - sh / 2 - px(1.5) - g, R + px(1.5) + g,
+                               cy + sh / 2 + px(1.5) + g, sh / 2 + px(1.5) + g, fill="",
+                               outline=blend(bg, c["text"], 0.18 * rv), width=1)
                 self._hits.append((L, y, R, y + rh, ("row", e["id"])))
                 if not dim:
                     self._hits.append((R - sw - px(10), y + px(6), R + px(10), y + rh - px(6), ("switch", e["id"])))
@@ -12321,7 +12352,8 @@ class CleanSheet(DragScrollbar, tk.Canvas):
                 t = next(x for x in self._targets() if x["id"] == tid)
                 d = tab.data[tid]
                 hov = self.hover in (("fold", tid), ("tick", tid))
-                fill = blend(card_fill, c["text"], 0.02) if hov else card_fill
+                hcv = round(pill_hover(self, ("card", tid), hov, self.redraw) * 4) / 4   # (eased, few steps)
+                fill = blend(card_fill, c["text"], 0.02 * hcv) if hcv else card_fill
                 flat_rrect(self, x0, y, x1, y + rh, px(14), fill, bg)
                 cy = y + px(self.ROW_H) / 2
                 err = d.get("error")
@@ -12371,8 +12403,9 @@ class CleanSheet(DragScrollbar, tk.Canvas):
                 cy = y + rh / 2
                 ix0 = x0 + px(110)
                 on_row = a >= 1.0 and self.hover in (("item", key), ("reveal", key), ("shield", key))
-                row_bg = blend(card_fill, c["text"], 0.05) if on_row else card_fill
-                if on_row:
+                rv = round(pill_hover(self, ("row", key), on_row, self.redraw) * 4) / 4 if a >= 1.0 else 0.0
+                row_bg = blend(card_fill, c["text"], 0.05 * rv) if rv else card_fill
+                if rv:
                     flat_rrect(self, ix0 - px(46), y + px(2), x1 - px(14), y + rh - px(2), px(8), row_bg, card_fill)
                 fa = lambda col, k=1.0: blend(row_bg, col, a * k)      # noqa: E731  (faded in by a)
                 self.create_line(ix0 - px(40), int(y), x1 - px(20), int(y), fill=blend(card_fill, c["text"], 0.06 * a),
@@ -13832,7 +13865,8 @@ class PlanetSpin:
                                     "jupiter": ((0.95, 0.85, 0.7), 0.25, 1.35),
                                     "saturn": ((0.95, 0.88, 0.7), 0.25, 1.35),
                                     "venus": ((1.0, 0.86, 0.6), 0.25, 1.35),
-                                    "pluto": ((0.86, 0.80, 0.82), 0.25, 1.35)}.get(self.name, ((0, 0, 0), 0.0, 1.35))
+                                    "pluto": ((0.86, 0.80, 0.82), 0.25, 1.35),
+                                    "neptune": ((0.55, 0.7, 1.0), 0.25, 1.35)}.get(self.name, ((0, 0, 0), 0.0, 1.35))
                 idx, shade = [], bytearray()
                 for j in range(S):
                     if j % 3 == 0:
@@ -15046,6 +15080,8 @@ class ScanOrb(tk.Canvas):
                 return 0
         return 0 if bar else sub.winfo_reqheight() + self.px(10)
 
+    PLANET_GROW = 1.12                                # every planet screen's planet: a little bigger
+
     def _layout_three(self, w, h, lift=0.0):
         px = self.px
         pad = self._top_pad()
@@ -15076,6 +15112,7 @@ class ScanOrb(tk.Canvas):
         big_y = cy + reach + px(20) + px(40)          # the big line's baseline side (anchored below)
         meta_y = big_y + px(6)                        # the small lines hang under it
         cta_y = meta_y + px(40) + px(14) + chips_h
+        R *= self.PLANET_GROW                         # (drawn bigger round its centre; the rest stays put)
         return R, cy, big_y, meta_y, cta_y, cta_y + px(46) + px(30), cols, chip_h, gap
 
     def _draw_three(self, c, w, h):
@@ -16880,9 +16917,10 @@ class PopMenu:
                 continue
             hgt = px(self.ROW_H)
             off = e["state"] == "disabled"
-            if i == self.hover:
+            hv = pill_hover(cv, ("row", i), i == self.hover, self._draw)   # (eased in and out)
+            if hv > 0.01:
                 p.rrect(px(6), y + px(2) + dy, W - px(6), y + hgt - px(2) + dy, px(9),
-                        fill=blend(panel, c["text"], 0.08))
+                        fill=blend(panel, c["text"], 0.08 * hv))
             ink = blend(panel, c["text"], (0.38 if off else 1.0) * a)
             cy = y + hgt / 2 + dy
             if e["kind"] == "check":
@@ -25034,12 +25072,12 @@ class OrbitMenu(tk.Toplevel):
                 y += sep
                 continue
             icon, label, _act, state = it
-            if self.hover == i and a >= 1.0:
+            hv = round(pill_hover(self, ("row", i), self.hover == i and a >= 1.0, self._draw) * 8) / 8
+            if hv > 0:                                # the pointed-at row's band, eased in and out
                 round_rect(cv, px(8), y + px(2), W - px(8), y + rh - px(2), px(10),
-                           fill=blend(panel, c["text"], 0.08), outline="")
+                           fill=blend(panel, c["text"], 0.08 * hv), outline="")
             cy = y + rh / 2 + dy
-            hovered = self.hover == i and a >= 1.0
-            ib = blend(panel, c["text"], 0.08) if hovered else panel
+            ib = blend(panel, c["text"], 0.08 * hv) if hv > 0 else panel
             ix, half = px(34), px(14)
             img = self.__dict__.setdefault("_icon_imgs", {}).get(i)
             if img is None:
@@ -25070,12 +25108,14 @@ ABOUT_PLANETS = (   # the About panel: planet (PLANET_ART), its name, its colour
     ("rock", "Mercury", "#a3a09b", "installers"),
     ("moon", "Moon", "#c7c3bb", "startup"), ("jupiter", "Jupiter", "#d6a06c", "analyze"),
     ("saturn", "Saturn", "#e0c48c", "registry"), ("pluto", "Pluto", "#d2a98f", "purge"),
+    ("neptune", "Neptune", "#6f8ff0", "maintenance"),
     ("sun", "Sun", "#e8b54a", "status"),
 )
 ABOUT_TAGLINE = "A small world turning, calm and true;\na quiet keeper watching over you."
 ABOUT_CREDITS = ("Planet maps: Solar System Scope (solarsystemscope.com), CC BY 4.0, from NASA data. "
                  "Earth: NASA Blue Marble. "
                  "Pluto: NASA / Johns Hopkins APL / Southwest Research Institute (New Horizons). "
+                 "Mercury: NASA / Johns Hopkins APL / Carnegie Institution of Washington (MESSENGER). "
                  "Black hole: NASA Goddard Space Flight Center / Jeremy Schnittman (recoloured).")
 
 
@@ -25566,22 +25606,53 @@ class SettingsPanel(tk.Canvas):
         round_rect(self, tx, ty - tph / 2 - px(4), tx + tray_w, ty + tph / 2 + px(4), tph / 2 + px(4),
                    fill=blend(panel, c["text"], 0.06), outline="")
         x = tx + px(4)
+        slots = []
         for t, w in zip(self.TABS, tw):
-            on = t == self.tab
-            if on:
-                round_rect(self, x, ty - tph / 2, x + w, ty + tph / 2, tph / 2,
-                           fill="#ffffff" if dark else "#1c1b22", outline="")
-            elif self.hover == ("tab", t):
-                round_rect(self, x, ty - tph / 2, x + w, ty + tph / 2, tph / 2,
-                           fill=blend(panel, c["text"], 0.08), outline="")
-            col = ("#141414" if dark else "#ffffff") if on else (ink if self.hover == ("tab", t) else dim)
-            self.create_text(x + w / 2, ty, text=t, font=self.f_tab, fill=col)
-            self._hits.append((x, ty - tph / 2, x + w, ty + tph / 2, ("tab", t)))
+            slots.append((t, x, x + w))
             x += w
+        # the open tab's pill glides to a newly picked tab (like the sub-tab bar's)
+        target = next(((a, b2) for t, a, b2 in slots if t == self.tab), None)
+        now = time.perf_counter()
+        if self.__dict__.get("_pill_tab") != self.tab:
+            prev = self.__dict__.get("_pill_box")
+            self._pill_glide = (now, prev) if prev and self.__dict__.get("_pill_tab") and windows_animations_on() else None
+            self._pill_tab = self.tab
+        hl = target
+        g = self.__dict__.get("_pill_glide")
+        if g and target:
+            k = min(1.0, (now - g[0]) / 0.3)
+            e = 1 - (1 - k) ** 3
+            hl = (g[1][0] + (target[0] - g[1][0]) * e, g[1][1] + (target[1] - g[1][1]) * e)
+            if k < 1.0:
+                if not self.__dict__.get("_pill_job"):
+                    def frame():
+                        self._pill_job = None
+                        try:
+                            self.redraw()
+                        except tk.TclError:
+                            pass
+                    self._pill_job = self.after(16, frame)
+            else:
+                self._pill_glide = None
+        self._pill_box = hl
+        for t, a, b2 in slots:                           # the pointed-at tab: an eased band
+            hv = pill_hover(self, ("tab", t), self.hover == ("tab", t) and t != self.tab, self.redraw)
+            if hv > 0.01:
+                round_rect(self, a, ty - tph / 2, b2, ty + tph / 2, tph / 2,
+                           fill=blend(blend(panel, c["text"], 0.06), blend(panel, c["text"], 0.08), hv), outline="")
+        if hl:
+            round_rect(self, hl[0], ty - tph / 2, hl[1], ty + tph / 2, tph / 2,
+                       fill="#ffffff" if dark else "#1c1b22", outline="")
+        for t, a, b2 in slots:
+            cover = max(0.0, min(b2, hl[1]) - max(a, hl[0])) / max(1.0, b2 - a) if hl else 0.0
+            hv = pill_hover(self, ("tab", t), self.hover == ("tab", t) and t != self.tab, self.redraw)
+            col = blend(blend(dim, ink, hv), "#141414" if dark else "#ffffff", cover)
+            self.create_text((a + b2) / 2, ty, text=t, font=self.f_tab, fill=col)
+            self._hits.append((a, ty - tph / 2, b2, ty + tph / 2, ("tab", t)))
         # the close button
         xc, yc, r = x1 - px(40), ty, px(16)
-        hot = self.hover == ("close",)
-        self.create_oval(xc - r, yc - r, xc + r, yc + r, fill=blend(panel, c["text"], 0.14 if hot else 0.08), outline="")
+        hot = pill_hover(self, ("close",), self.hover == ("close",), self.redraw)
+        self.create_oval(xc - r, yc - r, xc + r, yc + r, fill=blend(panel, c["text"], 0.08 + 0.06 * hot), outline="")
         q = r * 0.34
         for sgn in (-1, 1):
             self.create_line(xc - q, yc - q * sgn, xc + q, yc + q * sgn, fill=ink, width=max(1.5, px(1.8)),
@@ -25612,9 +25683,10 @@ class SettingsPanel(tk.Canvas):
                 label, opts = ctl[1], ctl[2]
                 bw = self.f_ctl.measure(label) + px(48)
                 bh = px(34)
-                hot = self.hover is not None and self.hover[:2] == ("choice", i)
+                hot = pill_hover(self, ("choice", self.tab, i),
+                                 self.hover is not None and self.hover[:2] == ("choice", i), self.redraw)
                 round_rect(self, R - bw, cy - bh / 2, R, cy + bh / 2, px(10),
-                           fill=blend(panel, c["text"], 0.11 if hot else 0.07), outline="")
+                           fill=blend(panel, c["text"], 0.07 + 0.04 * hot), outline="")
                 self.create_text(R - bw + px(16), cy, text=label, anchor="w", font=self.f_ctl, fill=ink)
                 ax = R - px(20)
                 for sgn in (-1, 1):                             # the up/down chevrons
@@ -25625,9 +25697,10 @@ class SettingsPanel(tk.Canvas):
             elif kind == "button" and ctl[1]:
                 label, fn = ctl[1], ctl[2]
                 bw, bh = self.f_ctl.measure(label) + px(40), px(34)
-                hot = self.hover is not None and self.hover[:2] == ("button", i)
+                hot = pill_hover(self, ("button", self.tab, i),
+                                 self.hover is not None and self.hover[:2] == ("button", i), self.redraw)
                 round_rect(self, R - bw, cy - bh / 2, R, cy + bh / 2, bh / 2,
-                           fill=blend(green_fill, green, 0.12) if hot else green_fill, outline="")
+                           fill=blend(green_fill, green, 0.12 * hot), outline="")
                 self.create_text(R - bw / 2, cy, text=label, font=self.f_ctl, fill=green)
                 right = R - bw - px(16)
                 if fn:
@@ -26671,10 +26744,10 @@ class StatusPage(tk.Canvas):
             if bx + w > x1 - px(16):
                 break
             have, on = guid in plans, guid == active
-            hot = self.hover == ("plan", guid) and have and not on
-            fill = blend(card, col, 0.30) if on else blend(card, c["text"], 0.10 if hot else 0.06)
+            hot = pill_hover(self, ("plan", guid), self.hover == ("plan", guid) and have and not on, self.redraw)
+            fill = blend(card, col, 0.30) if on else blend(card, c["text"], 0.06 + 0.04 * hot)
             round_rect(self, bx, by - bh / 2, bx + w, by + bh / 2, bh / 2, fill=fill, outline="")
-            ink = c["text"] if (on or hot) else blend(card, c["text"], 0.75 if have else 0.3)
+            ink = c["text"] if on else blend(blend(card, c["text"], 0.75 if have else 0.3), c["text"], hot)
             self.create_text(bx + w / 2, by, text=label, font=fpill, fill=ink)
             if have and not on:
                 self._hits.append((bx, by - bh / 2, bx + w, by + bh / 2, ("plan", guid)))
@@ -26697,14 +26770,15 @@ class StatusPage(tk.Canvas):
         for k, label in self.COLS:
             text = f"{label} ({len(rows)})" if k == "name" else label
             lit = self.sort == k
-            ink = c["text"] if lit or self.hover == ("sort", k) else dim
+            ink = c["text"] if lit else blend(dim, c["text"], pill_hover(self, ("sort", k), self.hover == ("sort", k),
+                                                                         self.redraw))
             w = sum(fh.measure(ch) + px(1.6) for ch in text)
             x = L + px(14) if k == "name" else xs[k] - w
             self._spaced(x, hy, text, fh, ink, px(1.6))
             self._hits.append((x - px(4), hy - px(12), x + w + px(4), hy + px(12), ("sort", k)))
         sx = x1 - px(26)
-        draw_info_icon(self, "search", sx, hy, px(16), c["text"] if self.search_open or self.hover == ("search", None)
-                       else dim)
+        draw_info_icon(self, "search", sx, hy, px(16), c["text"] if self.search_open else
+                       blend(dim, c["text"], pill_hover(self, ("search",), self.hover == ("search", None), self.redraw)))
         self._hits.append((sx - px(12), hy - px(12), sx + px(12), hy + px(12), ("search", None)))
         if self.search_open:
             bw, bh, r = px(220), px(28), px(14)
@@ -26747,12 +26821,12 @@ class StatusPage(tk.Canvas):
         with self._sub("t_dots", card):
             rr = max(1.2, px(1.6))
             for cy, r in shown:
-                hot = self.hover == ("more", r["pid"])
-                if hot:
+                hot = pill_hover(self, ("more", r["pid"]), self.hover == ("more", r["pid"]), self.redraw)
+                if hot > 0.01:
                     round_rect(self, mx - px(13), cy - px(11), mx + px(13), cy + px(11), px(8),
-                               fill=blend(card, c["text"], 0.08), outline="")
+                               fill=blend(card, c["text"], 0.08 * hot), outline="")
                 for dx in (-px(6), 0, px(6)):
-                    self.create_oval(mx + dx - rr, cy - rr, mx + dx + rr, cy + rr, fill=c["text"] if hot else dim,
+                    self.create_oval(mx + dx - rr, cy - rr, mx + dx + rr, cy + rr, fill=blend(dim, c["text"], hot),
                                      outline="")
         for cy, r in shown:
             path = self.paths.get(r["pid"], "")
@@ -26880,16 +26954,19 @@ class SubTabs(tk.Canvas):
             fa, fb = self._glide[1]
             hl = (fa + (target[0] - fa) * e, fb + (target[1] - fb) * e)
         self._hl = hl
-        for p, _l, a, b in slots:
-            if p == self.hover and p != self.on:
-                round_rect(self, a, cy - ph / 2, b, cy + ph / 2, ph / 2, fill=blend(bg, c["text"], 0.085), outline="")
+        hvs = {p: pill_hover(self, ("seg", p), p == self.hover and p != self.on, self._draw) for p, _l, _a, _b in slots}
+        tray = blend(bg, c["text"], 0.055)
+        for p, _l, a, b in slots:                        # the pointed-at one: a band that eases in and out
+            if hvs[p] > 0.01:
+                round_rect(self, a, cy - ph / 2, b, cy + ph / 2, ph / 2,
+                           fill=blend(tray, blend(bg, c["text"], 0.085), hvs[p]), outline="")
         if hl:
             round_rect(self, hl[0], cy - ph / 2, hl[1], cy + ph / 2, ph / 2, fill=blend(bg, c["text"], 0.12), outline="")
         for p, label, a, b in slots:
             cover = max(0.0, min(b, hl[1]) - max(a, hl[0])) / max(1.0, b - a) if hl else 0.0
             dim = blend(bg, c["text"], 0.68)
             self.create_text((a + b) / 2, cy, text=label, font=self.f,
-                             fill=blend(c["text"] if p == self.hover else dim, c["text"], cover))
+                             fill=blend(blend(dim, c["text"], hvs[p]), c["text"], cover))
 
     def _draw_tools(self, c, bg, cy, tray_r):
         """The open page's tools: refresh beside the tray; Filter and search at the right end."""
@@ -26906,7 +26983,7 @@ class SubTabs(tk.Canvas):
         s = px(20)
 
         def ink(k, lit=False):
-            return full if lit or self.hover == ("tool", k) else dim
+            return full if lit else blend(dim, full, pill_hover(self, ("tool", k), self.hover == ("tool", k), self._draw))
         if spec.get("refresh") is not None:
             x0 = tray_r + px(10)
             on = bool(spec["refresh"])
@@ -27166,13 +27243,14 @@ class ToolList(DragScrollbar, tk.Canvas):
                 continue
             rh = px(self.ROW_H)
             cy = y + rh / 2
-            if i == self.hover:
+            hv = round(pill_hover(self, ("row", i), i == self.hover, self.redraw) * 8) / 8   # (eased, 8 steps)
+            if hv > 0:
                 round_rect(self, px(8), y + px(3), W - px(8), y + rh - px(3), px(10),
-                           fill=blend(bg, c["text"], 0.05), outline="")
+                           fill=blend(bg, c["text"], 0.05 * hv), outline="")
             x = px(20)
             # (the tick box and the icon are small pictures made once, see aa_photo; the row's
             # own colour, the pointed-at band's or the page's, is the picture's background)
-            under = blend(bg, c["text"], 0.05) if i == self.hover else bg
+            under = blend(bg, c["text"], 0.05 * hv) if hv > 0 else bg
             if r.get("tick") is not None:
                 st, sz = "on" if r["tick"] else "off", px(18)
                 ph, pad = aa_photo(self, ("tick", st, sz, under, c["bg"], c["surface"], c["muted"], c["accent"],
@@ -28622,7 +28700,7 @@ class MaintenanceTab(ToolTab):
     """Windows' own refresh jobs, Mole's Optimize for Windows: tick the ones to run on the
     planet screen, press Optimize; each one's result shows as it finishes."""
 
-    PLANET, HERO, START_LABEL = "rust", "Tune up Windows", "Optimize"
+    PLANET, HERO, START_LABEL = "neptune", "Tune up Windows", "Optimize"
     HINT = "Tick the jobs to run. Each one is Windows' own tool; nothing is deleted that Windows can't rebuild."
     FINISH_HINT = "Here's what was done"
     ACTION = "Run again"

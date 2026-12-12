@@ -70,7 +70,11 @@ def main():
     entry = "    'ocean': (\n" + "".join(f"        {packed[i:i + 100]!r}\n" for i in range(0, len(packed), 100)) + "    ),\n"
     src, n = re.subn(r"    'ocean': \(\n(?:        '[^']*'\n)+    \),\n", lambda _m: entry, src)
     assert n == 1, "no 'ocean' entry in pdu_maps.py"
-    sizes = f"MAP_SIZES = {{'ocean': ({EARTH_W}, {EARTH_H})}}   # (maps not at MAP_W x MAP_H: tools/bake_earth_map.py)\n"
+    m = re.search(r"MAP_SIZES = (\{[^}]*\})", src)
+    known = dict(eval(m.group(1))) if m else {}      # (keep other maps' sizes, e.g. Neptune's)
+    known["ocean"] = (EARTH_W, EARTH_H)
+    sizes = ("MAP_SIZES = {" + ", ".join(f"{k!r}: {v!r}" for k, v in known.items()) + "}"
+             "   # (maps not at MAP_W x MAP_H: tools/bake_earth_map.py, bake_neptune.py)\n")
     if "MAP_SIZES = " in src:
         src = re.sub(r"MAP_SIZES = .*\n", lambda _m: sizes, src)
     else:

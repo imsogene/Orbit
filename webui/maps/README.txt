@@ -21,6 +21,9 @@ from Wikimedia Commons (Solarsystemscope_texture_2k_<planet>.jpg):
   2k_saturn_ring_alpha.png; baked for the app by tools/bake_saturn.py)
   venus_atmosphere_2k.jpg  (from solarsystemscope.com/textures/download/2k_venus_atmosphere.jpg; the cloud
   tops; baked by tools/bake_venus.py)
+  neptune_2k.jpg  (Solarsystemscope_texture_2k_neptune.jpg from Wikimedia Commons, based on Voyager 2 data,
+  with the Great Dark Spot; baked at 1024 x 512 by tools/bake_neptune.py. No true photo map of Neptune
+  exists: JPL's own Neptune map is a painting, and Voyager 2 saw too little of the planet for one)
 
 Pluto (the Purge page): NASA / Johns Hopkins University Applied Physics Laboratory / Southwest
 Research Institute, New Horizons MVIC global colour mosaic, PIA11707
@@ -28,6 +31,13 @@ Research Institute, New Horizons MVIC global colour mosaic, PIA11707
 
   pluto_newhorizons_PIA11707.jpg  (jpegPIA11707.jpg, 5926 x 2963; its never-seen far south is filled
   in and it is baked by tools/bake_pluto.py)
+
+Mercury (the Installers page): NASA / Johns Hopkins University Applied Physics Laboratory / Carnegie
+Institution of Washington, MESSENGER global mosaic, PIA17230 (https://photojournal.jpl.nasa.gov/catalog/PIA17230),
+public domain, from Wikimedia Commons (Mercury_global_map_2013-05-14_bright.png):
+
+  mercury_messenger_PIA17230.png  (6132 x 3066 greyscale; tinted and baked at 1024 x 512 by
+  tools/bake_mercury.py, replacing the Solar System Scope mercury_2k.jpg in the app)
 
 Black hole (the Orbit page): NASA Goddard Space Flight Center / Jeremy Schnittman, Scientific
 Visualization Studio item 13326 (https://svs.gsfc.nasa.gov/13326), public domain:
