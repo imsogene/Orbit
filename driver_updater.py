@@ -13831,7 +13831,8 @@ class PlanetSpin:
                                     "rust": ((0.85, 0.5, 0.3), 0.28, 1.35),
                                     "jupiter": ((0.95, 0.85, 0.7), 0.25, 1.35),
                                     "saturn": ((0.95, 0.88, 0.7), 0.25, 1.35),
-                                    "venus": ((1.0, 0.86, 0.6), 0.25, 1.35)}.get(self.name, ((0, 0, 0), 0.0, 1.35))
+                                    "venus": ((1.0, 0.86, 0.6), 0.25, 1.35),
+                                    "pluto": ((0.86, 0.80, 0.82), 0.25, 1.35)}.get(self.name, ((0, 0, 0), 0.0, 1.35))
                 idx, shade = [], bytearray()
                 for j in range(S):
                     if j % 3 == 0:
@@ -24775,49 +24776,74 @@ def serif_font(master, size_px, bold=False):
 
 
 def draw_menu_icon(cv, kind, cx, cy, s, col):
-    """The line icons of the Orbit menu."""
-    w, r = max(1.2, s * 0.085), s * 0.42
-    line = lambda *pts: cv.create_line(*pts, fill=col, width=w, capstyle="round", joinstyle="round")  # noqa: E731
-    if kind == "cup":                                          # a cup with a handle and steam
-        line(cx - r * 0.8, cy - r * 0.1, cx - r * 0.8, cy + r * 0.55, cx + r * 0.45, cy + r * 0.55,
-             cx + r * 0.45, cy - r * 0.1, cx - r * 0.8, cy - r * 0.1)
-        cv.create_arc(cx + r * 0.25, cy - r * 0.02, cx + r * 0.95, cy + r * 0.45, start=-90, extent=180,
-                      style="arc", outline=col, width=w)
-        for dx in (-0.45, -0.05):
-            line(cx + r * dx, cy - r * 0.35, cx + r * (dx + 0.12), cy - r * 0.6, cx + r * dx, cy - r * 0.85)
-    elif kind == "wipe":                                       # a squeegee over a screen
-        line(cx - r * 0.9, cy - r * 0.75, cx + r * 0.9, cy - r * 0.75, cx + r * 0.9, cy - r * 0.05,
-             cx - r * 0.9, cy - r * 0.05, cx - r * 0.9, cy - r * 0.75)
-        line(cx, cy - r * 0.05, cx, cy + r * 0.25)
-        line(cx - r * 0.25, cy + r * 0.25, cx + r * 0.25, cy + r * 0.25, cx + r * 0.18, cy + r * 0.9,
-             cx - r * 0.18, cy + r * 0.9, cx - r * 0.25, cy + r * 0.25)
-    elif kind == "monitor":
-        line(cx - r * 0.95, cy - r * 0.7, cx + r * 0.95, cy - r * 0.7, cx + r * 0.95, cy + r * 0.4,
-             cx - r * 0.95, cy + r * 0.4, cx - r * 0.95, cy - r * 0.7)
-        line(cx, cy + r * 0.4, cx, cy + r * 0.8)
-        line(cx - r * 0.4, cy + r * 0.8, cx + r * 0.4, cy + r * 0.8)
-    elif kind == "stetho":                                     # check everything: a stethoscope
-        line(cx - r * 0.7, cy - r * 0.9, cx - r * 0.7, cy - r * 0.1)
-        line(cx + r * 0.1, cy - r * 0.9, cx + r * 0.1, cy - r * 0.1)
-        cv.create_arc(cx - r * 0.7, cy - r * 0.5, cx + r * 0.1, cy + r * 0.3, start=180, extent=180,
-                      style="arc", outline=col, width=w)
-        line(cx - r * 0.3, cy + r * 0.3, cx - r * 0.3, cy + r * 0.55)
-        cv.create_arc(cx - r * 0.3, cy + r * 0.2, cx + r * 0.55, cy + r * 0.9, start=180, extent=180,
-                      style="arc", outline=col, width=w)
-        cv.create_oval(cx + r * 0.4, cy - r * 0.05, cx + r * 0.9, cy + r * 0.45, outline=col, width=w)
+    """The Orbit menu's icons: modern line icons on a 24-unit grid (one even stroke, round
+    ends and corners), s pixels across. Draw them inside an AALayer: every shape is a
+    polyline, so they come out smooth."""
+    k = s / 24.0
+    w = max(1.4, 1.75 * k)
+
+    def P(x, y):
+        return cx + (x - 12) * k, cy + (y - 12) * k
+
+    def line(*pts):
+        flat = []
+        for x, y in pts:
+            flat += P(x, y)
+        cv.create_line(*flat, fill=col, width=w, capstyle="round", joinstyle="round")
+
+    def arc(xc, yc, r, a0, a1, n=None):        # degrees, clockwise from 3 o'clock (y points down)
+        n = n or max(8, int(abs(a1 - a0) / 6))
+        return [(xc + r * math.cos(math.radians(a0 + (a1 - a0) * i / n)),
+                 yc + r * math.sin(math.radians(a0 + (a1 - a0) * i / n))) for i in range(n + 1)]
+
+    def rrect(x0, y0, x1, y1, r):
+        return (arc(x1 - r, y0 + r, r, -90, 0, 6) + arc(x1 - r, y1 - r, r, 0, 90, 6)
+                + arc(x0 + r, y1 - r, r, 90, 180, 6) + arc(x0 + r, y0 + r, r, 180, 270, 6) + [(x1 - r, y0)])
+
+    def sparkle(xc, yc, r, n=56):              # a four-pointed star with curved-in sides
+        pts = []
+        for i in range(n + 1):
+            t = 2 * math.pi * i / n
+            c, sn = math.cos(t), math.sin(t)
+            pts.append((xc + r * math.copysign(abs(c) ** 2.4, c), yc + r * math.copysign(abs(sn) ** 2.4, sn)))
+        return pts
+
+    if kind == "cup":                                          # keep screen on: a coffee cup
+        line(*([(4, 9)] + arc(7, 17, 3, 180, 90) + arc(14, 17, 3, 90, 0) + [(17, 9), (4, 9)]))
+        line(*([(17, 10)] + arc(18.5, 12.5, 2.5, -90, 90) + [(17, 15)]))
+        for x in (7.5, 10.5, 13.5):
+            line((x, 3), (x, 5.5))
+    elif kind == "wipe":                                       # clean screen: sparkles
+        line(*sparkle(10, 13.5, 8))
+        line(*sparkle(18.5, 5.5, 3.2, 40))
+    elif kind == "monitor":                                    # hide desktop icons: a screen
+        line(*rrect(2.5, 3.5, 21.5, 16.5, 2.5))
+        line((12, 16.5), (12, 20.5))
+        line((8, 20.5), (16, 20.5))
+    elif kind == "stetho":                                     # check everything: a pulse
+        line((2, 12), (6, 12), (9, 4), (15, 20), (18, 12), (22, 12))
     elif kind == "history":                                    # a clock with an arrow going back
-        cv.create_arc(cx - r, cy - r, cx + r, cy + r, start=200, extent=-300, style="arc", outline=col, width=w)
-        line(cx - r * 0.95, cy - r * 0.62, cx - r * 0.95, cy - r * 0.22, cx - r * 0.55, cy - r * 0.22)
-        line(cx, cy - r * 0.5, cx, cy, cx + r * 0.38, cy + r * 0.25)
-    elif kind == "gear":
-        draw_gear_glyph(cv, cx, cy, s, col, w)
-    elif kind == "refresh":
-        draw_info_icon(cv, "refresh", cx, cy, s, col)
-    elif kind == "info":
-        cv.create_oval(cx - r, cy - r, cx + r, cy + r, outline=col, width=w)
-        line(cx, cy - r * 0.05, cx, cy + r * 0.5)
-        d = w * 0.75
-        cv.create_oval(cx - d, cy - r * 0.42 - d, cx + d, cy - r * 0.42 + d, fill=col, outline="")
+        line(*(arc(12, 12, 9, 180, -135) + [(3, 8)]))
+        line((3, 3), (3, 8), (8, 8))
+        line((12, 7), (12, 12), (15.5, 14))
+    elif kind == "gear":                                       # settings: a gear with rounded teeth
+        pts, n = [], 8
+        for i in range(n):
+            a = 360 * i / n
+            for da, r in ((-14, 7.2), (-8, 10), (8, 10), (14, 7.2)):
+                t = math.radians(a + da)
+                pts.append((12 + r * math.cos(t), 12 + r * math.sin(t)))
+        line(*(pts + pts[:1]))
+        line(*arc(12, 12, 3, 0, 360, 28))
+    elif kind == "refresh":                                    # check for updates: two arrows round
+        line(*(arc(12, 12, 9, 180, 315) + [(21, 8)]))
+        line((21, 3), (21, 8), (16, 8))
+        line(*(arc(12, 12, 9, 0, 135) + [(3, 16)]))
+        line((8, 16), (3, 16), (3, 21))
+    elif kind == "info":                                       # about: an i in a circle
+        line(*arc(12, 12, 10, 0, 360, 48))
+        line((12, 16), (12, 11.5))
+        line((12, 8), (12.01, 8))
 
 
 def keep_screen_on(on):
@@ -25001,7 +25027,7 @@ class OrbitMenu(tk.Toplevel):
         for i, it in enumerate(self.items):
             a = self._row_in(i)                       # coming in: faded and a little lower
             dy = (1 - a) * px(8)
-            ink, dim = blend(panel, c["text"], a), blend(panel, c["text"], 0.8 * a)
+            ink = blend(panel, c["text"], a)
             if it is None:
                 cv.create_line(px(22), y + sep / 2 + dy, W - px(22), y + sep / 2 + dy,
                                fill=blend(panel, c["text"], 0.1 * a))
@@ -25012,7 +25038,14 @@ class OrbitMenu(tk.Toplevel):
                 round_rect(cv, px(8), y + px(2), W - px(8), y + rh - px(2), px(10),
                            fill=blend(panel, c["text"], 0.08), outline="")
             cy = y + rh / 2 + dy
-            draw_menu_icon(cv, icon, px(34), cy, px(19), dim)
+            hovered = self.hover == i and a >= 1.0
+            ib = blend(panel, c["text"], 0.08) if hovered else panel
+            ix, half = px(34), px(14)
+            img = self.__dict__.setdefault("_icon_imgs", {}).get(i)
+            if img is None:
+                img = self._icon_imgs[i] = AAImage(cv)
+            with AALayer(cv, img, ib, box=(ix - half, cy - half, ix + half, cy + half), on_top=True):
+                draw_menu_icon(cv, icon, ix, cy, px(20), ink)   # (black, the text's own colour)
             cv.create_text(px(62), cy, text=label, anchor="w", font=self.f, fill=ink)
             if state is not None:
                 try:
@@ -25036,12 +25069,13 @@ ABOUT_PLANETS = (   # the About panel: planet (PLANET_ART), its name, its colour
     ("rust", "Mars", "#cf6448", "uninstall"), ("venus", "Venus", "#e2bd7f", "programs"),
     ("rock", "Mercury", "#a3a09b", "installers"),
     ("moon", "Moon", "#c7c3bb", "startup"), ("jupiter", "Jupiter", "#d6a06c", "analyze"),
-    ("saturn", "Saturn", "#e0c48c", "registry"),
+    ("saturn", "Saturn", "#e0c48c", "registry"), ("pluto", "Pluto", "#d2a98f", "purge"),
     ("sun", "Sun", "#e8b54a", "status"),
 )
 ABOUT_TAGLINE = "A small world turning, calm and true;\na quiet keeper watching over you."
 ABOUT_CREDITS = ("Planet maps: Solar System Scope (solarsystemscope.com), CC BY 4.0, from NASA data. "
                  "Earth: NASA Blue Marble. "
+                 "Pluto: NASA / Johns Hopkins APL / Southwest Research Institute (New Horizons). "
                  "Black hole: NASA Goddard Space Flight Center / Jeremy Schnittman (recoloured).")
 
 
@@ -25169,10 +25203,13 @@ class AboutPanel(tk.Canvas):
             self.create_text(tx, cy - px(9), text=PLANET_POEMS.get(key, ""), anchor="nw", font=self.f_poem, fill=dim)
             y += rh
         y += px(6)
-        if fits(y, y + px(34)):
-            self.create_text(tx, y, text=ABOUT_CREDITS, anchor="nw", font=self.f_cred, width=x1 - tx - px(40),
-                             fill=blend(panel, c["text"], 0.5))
-        y += px(40)
+        cred = self.create_text(tx, y, text=ABOUT_CREDITS, anchor="nw", font=self.f_cred, width=x1 - tx - px(40),
+                                fill=blend(panel, c["text"], 0.5))
+        bb = self.bbox(cred)                     # (as many lines as the credits wrap to)
+        ch = (bb[3] - bb[1]) if bb else px(34)
+        if not fits(y, y + ch):
+            self.delete(cred)
+        y += ch + px(6)
         self._max_off = max(0.0, (y + self.offset) - hi)
 
 
@@ -26958,11 +26995,12 @@ class ToolList(DragScrollbar, tk.Canvas):
 
     ROW_H, GROUP_H = 56, 38
 
-    def __init__(self, parent, app, on_tick=None, on_open=None, on_trash=None, flat=False):
+    def __init__(self, parent, app, on_tick=None, on_open=None, on_trash=None, flat=False, on_menu=None):
         tk.Canvas.__init__(self, parent, highlightthickness=0, bd=0)
         self.app, self.px = app, app.px
         self.flat = flat                        # drawn on the page itself (no card round it)
         self.on_tick, self.on_open, self.on_trash = on_tick, on_open, on_trash
+        self.on_menu = on_menu                  # row -> [(label, command, enabled)] for a right-click
         self.rows, self.offset, self.hover, self.hover_bin = [], 0.0, None, False
         self.hover_rev = False
         self.menu = PopMenu(self)
@@ -26997,12 +27035,19 @@ class ToolList(DragScrollbar, tk.Canvas):
 
     def _right(self, e):
         i = self._row_at(e.y)
-        path = self._file_of(self.rows[i]) if i is not None else None
-        if not path:
+        if i is None:
+            return
+        path = self._file_of(self.rows[i])
+        if path:
+            items = [("Open file location", lambda: open_item_location(self.app, {"path": path}), True)]
+        else:
+            items = self.on_menu(self.rows[i]) if self.on_menu else []
+        if not items:
             return
         m = self.menu
         m.delete(0, "end")
-        m.add_command(label="Open file location", command=lambda: open_item_location(self.app, {"path": path}))
+        for label, command, enabled in items:
+            m.add_command(label=label, command=command, state="normal" if enabled else "disabled")
         m.tk_popup(e.x_root, e.y_root)
 
     def set_rows(self, rows, keep=False):
@@ -27284,13 +27329,14 @@ class ToolTab(ttk.Frame):
         again.bind("<Button-1>", lambda _e: self.start_scan())
         if self.FLAT:
             self.list = ToolList(self, app, on_tick=self._tick, on_open=self.open_row, on_trash=self.trash_row,
-                                 flat=True)
+                                 flat=True, on_menu=self.row_menu)
             self.list.pack(fill="both", expand=True)
         else:
             card = tk.Frame(self, highlightthickness=1, bd=0)
             card.pack(fill="both", expand=True)
             app._cards.append(card)
-            self.list = ToolList(card, app, on_tick=self._tick, on_open=self.open_row, on_trash=self.trash_row)
+            self.list = ToolList(card, app, on_tick=self._tick, on_open=self.open_row, on_trash=self.trash_row,
+                                 on_menu=self.row_menu)
             self.list.pack(fill="both", expand=True, padx=1, pady=1)
         self.orb = ToolScanOrb(self)
         self.orb.place(x=0, y=0, relwidth=1, relheight=1)
@@ -27340,6 +27386,10 @@ class ToolTab(ttk.Frame):
 
     def trash_row(self, row):
         pass
+
+    def row_menu(self, row):
+        """Right-click menu for a row whose own path isn't a file: [(label, command, enabled)]."""
+        return []
 
     # ---- running a scan -----------------------------------------------------------------------
     def step(self, key, text, kind=None):
@@ -28121,7 +28171,7 @@ class PurgeTab(ToolTab):
     caches): grouped by project, deleted only when ticked. Anything changed this week starts
     unticked."""
 
-    PLANET, HERO, START_LABEL = "ice", "Clear project leftovers", "Scan projects"
+    PLANET, HERO, START_LABEL = "pluto", "Clear project leftovers", "Scan projects"
     HINT = ("Finds build output and package folders in your projects (node_modules, target, dist, caches). "
             "Your tools rebuild them when needed.")
     FINISH_HINT = "Here's what can be rebuilt"
@@ -28422,6 +28472,59 @@ class RegistryTab(ToolTab):
                             "title": i["title"], "sub": " \u00b7 ".join(bits), "tick": i.get("tick"),
                             "right": self.RISK_LABEL.get(i["risk"], ""), "item": i})
         return out
+
+    # ---- right-click a leftover --------------------------------------------------------------
+    @staticmethod
+    def _target_file(item):
+        """The file a leftover points to (a full path, usually no longer there), or None."""
+        t = item.get("target")
+        if not isinstance(t, str) or not t.strip():
+            return None
+        p = pdu_registry.resolve_path(t)
+        if not re.match(r"^([A-Za-z]:\\|\\\\)", p):
+            p = pdu_registry.command_target(t) or ""
+        return os.path.normpath(p) if re.match(r"^([A-Za-z]:\\|\\\\)", p) else None
+
+    def row_menu(self, row):
+        item = row.get("item")
+        if not isinstance(item, dict) or "hive" not in item:
+            return []
+        path = self._target_file(item)
+        return [("Open file location", lambda: self._open_location(path), bool(path)),
+                ("Show in Registry Editor", lambda: self._open_regedit(item), True)]
+
+    def _open_location(self, path):
+        """The file selected in File Explorer; when it's gone (as a leftover's file usually is),
+        the nearest folder on its path that is still there."""
+        try:
+            if os.path.exists(path):
+                subprocess.Popen(["explorer", "/select,", path])
+                return
+            folder = os.path.dirname(path)
+            while folder and not os.path.isdir(folder):
+                up = os.path.dirname(folder)
+                folder = "" if up == folder else up
+            if folder:
+                subprocess.Popen(["explorer", folder])
+                self.app.status.set(f"{os.path.basename(path)} is no longer there; opened {folder}, "
+                                    "the nearest folder that still is.")
+                return
+        except OSError:
+            pass
+        self.app.status.set(f"Nothing on the way to {path} is there any more.")
+
+    def _open_regedit(self, item):
+        """Registry Editor opened at the entry's key (it opens where it was last; that is set
+        first). An already open Registry Editor only comes to the front."""
+        key = "Computer\\" + pdu_registry.full_path(item["hive"], item["path"])
+        try:
+            import winreg
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER,
+                                  r"Software\Microsoft\Windows\CurrentVersion\Applets\Regedit") as k:
+                winreg.SetValueEx(k, "LastKey", 0, winreg.REG_SZ, key)
+            os.startfile("regedit.exe")
+        except OSError as exc:
+            self.app.status.set(f"Couldn't open Registry Editor: {exc}")
 
     def act(self):
         ch = self._chosen()

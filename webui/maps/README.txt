@@ -22,6 +22,13 @@ from Wikimedia Commons (Solarsystemscope_texture_2k_<planet>.jpg):
   venus_atmosphere_2k.jpg  (from solarsystemscope.com/textures/download/2k_venus_atmosphere.jpg; the cloud
   tops; baked by tools/bake_venus.py)
 
+Pluto (the Purge page): NASA / Johns Hopkins University Applied Physics Laboratory / Southwest
+Research Institute, New Horizons MVIC global colour mosaic, PIA11707
+(https://www.jpl.nasa.gov/images/pia11707-pluto-color-map/), public domain:
+
+  pluto_newhorizons_PIA11707.jpg  (jpegPIA11707.jpg, 5926 x 2963; its never-seen far south is filled
+  in and it is baked by tools/bake_pluto.py)
+
 Black hole (the Orbit page): NASA Goddard Space Flight Center / Jeremy Schnittman, Scientific
 Visualization Studio item 13326 (https://svs.gsfc.nasa.gov/13326), public domain:
 
