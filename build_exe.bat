@@ -45,6 +45,19 @@ echo.
 echo [1/3] Installing build tools (PyInstaller, pywin32)...
 %PY% -m pip install --upgrade pyinstaller pywin32
 if errorlevel 1 goto :fail
+rem PyInstaller's ready-made start-up program (bootloader) is the one a lot of malware ships with,
+rem so antivirus tools flag apps built with it. Compile our own (needs Visual Studio Build Tools
+rem with C++); it is only redone when PyInstaller's version changes.
+%PY% tools\own_bootloader.py
+if errorlevel 1 (
+    echo.
+    echo WARNING: building with PyInstaller's ready-made bootloader. Antivirus tools are more
+    echo likely to flag this Orbit.exe as a false positive.
+    echo.
+)
+rem Product name, version and description in Orbit.exe's Properties (from APP_VERSION)
+%PY% tools\version_info.py "%~dp0orbit_version_info.txt"
+if errorlevel 1 goto :fail
 
 echo.
 echo [2/3] Building the program (this takes a minute or two)...
@@ -60,8 +73,9 @@ set "TRIES=0"
 set /a TRIES+=1
 set "PACK=--onedir --contents-directory _internal"
 if "%MODE%"=="onefile" set "PACK=--onefile"
-%AFF% %PY% -m PyInstaller --noconfirm --clean %PACK% --windowed --uac-admin ^
-    --name Orbit %ICON% ^
+rem --noupx: never compress with UPX (if it's installed), which antivirus tools read as malware packing
+%AFF% %PY% -m PyInstaller --noconfirm --clean %PACK% --windowed --uac-admin --noupx ^
+    --name Orbit %ICON% --version-file "%~dp0orbit_version_info.txt" ^
     --hidden-import win32com.client --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32timezone ^
     driver_updater.py
 if errorlevel 1 (
@@ -89,6 +103,7 @@ if errorlevel 8 (
 rem (the single-file exe from earlier builds is replaced by the folder)
 if exist "Orbit.exe" del /q "Orbit.exe" >nul 2>nul
 :tidy
+del /q orbit_version_info.txt 2>nul
 rmdir /s /q build 2>nul
 rmdir /s /q dist 2>nul
 del /q Orbit.spec 2>nul
@@ -110,6 +125,7 @@ if not defined NOPAUSE pause
 exit /b 0
 
 :fail
+del /q orbit_version_info.txt 2>nul
 echo.
 echo ****  The build did not finish. Read the messages above.  ****
 echo If you saw "Python was not found; run without arguments to install from

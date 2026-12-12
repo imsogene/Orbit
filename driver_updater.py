@@ -26303,7 +26303,11 @@ class StatusPage(tk.Canvas):
         self.redraw()
 
         def work():                                      # (two powercfg runs: ~30 ms, off the UI thread)
-            rc, out, err = run_cmd(["powercfg", "/setactive", guid], timeout=10)
+            try:
+                rc, out, err = run_cmd(["powercfg", "/setactive", guid], timeout=10)
+            except (OSError, subprocess.TimeoutExpired) as exc:   # (missing or hung: say so, put it back)
+                rc, out, err = 1, "", ("powercfg took too long to answer." if isinstance(exc, subprocess.TimeoutExpired)
+                                       else str(exc) or exc.__class__.__name__)
             try:
                 plan = read_power_plans()
             except Exception:
@@ -28521,6 +28525,7 @@ class MaintenanceTab(ToolTab):
     ACTION = "Run again"
     MIN_SCAN_S, STEP_TAU = 2.0, 3.0
     INTRO_AFTER = True                         # (no results page: what was done goes under the button)
+    F5_SCANS = False                           # (its button runs the jobs: F5, "scan again", leaves it be)
     DONE_WORDS = {"dns": "DNS cache refreshed", "thumbs": "thumbnails refreshed", "icons": "icon cache rebuilt",
                   "explorer": "Explorer restarted", "search": "search index rebuilding",
                   "trim": "drives optimized"}
@@ -30687,7 +30692,7 @@ class App(tk.Tk):
         if self.busy:
             return "break"
         for orb in self._visible_in_page(ScanOrb):
-            if orb.mode == "idle":
+            if orb.mode == "idle" and getattr(getattr(orb, "tab", None), "F5_SCANS", True):
                 orb.start()
                 return "break"
         for panel in self._visible_in_page(ResultsPanel):
