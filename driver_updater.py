@@ -7037,6 +7037,12 @@ class UpdatesSheet(DragScrollbar, tk.Canvas):
                 vy = cy + px(12)
                 have = r.get("installed") or ""
                 new = r.get("latest") or ""
+                if us and us.get("phase") == "failed" and us.get("why"):   # (the last try failed: why)
+                    self.create_text(x, vy, text=fit_text(us["why"], self.f_sub, right - x), anchor="w",
+                                     font=self.f_sub, fill=c["bad"])
+                    self._hits.insert(0, (L, y, R, y + h, ("row", (t, r))))
+                    y += h
+                    continue
                 if st in ("update", "eol", "manual") and new and new not in ("-", have):
                     self.create_text(x, vy, text=have, anchor="w", font=self.f_sub, fill=dim)
                     x += self.f_sub.measure(have) + px(10)
@@ -7892,17 +7898,22 @@ class ProgramsTab(ttk.Frame):
                     st["phase"] = phase
                 st["frac"] = frac
             app.log(f"Updating {r['name']} ({r['id']})...")
+            out_lines = []
+            via_winget = not own_cmd or os.path.basename(str(r["cmd"][0])).lower().startswith("winget")
             if not own_cmd and not winget_available():
                 app.log("ERROR: winget was not found. Install 'App Installer' from the Microsoft Store.")
                 rc = None
             else:
                 try:
-                    rc = u32(stream_command(r["cmd"], app.log, progress=heard) if own_cmd
-                             else run_winget_upgrade(r["id"], app.log, progress=heard))
+                    rc = u32(stream_command(r["cmd"], app.log, progress=heard, lines=out_lines) if own_cmd
+                             else run_winget_upgrade(r["id"], app.log, progress=heard, lines=out_lines))
                 except Exception as e:
                     rc = None
                     app.log(f"ERROR: {e}")
-            good = rc in ((0,) if own_cmd else (0, WINGET_NO_UPGRADE))
+            good = rc in ((0,) if own_cmd else (0, WINGET_NO_UPGRADE)) or (via_winget and rc in WINGET_RESTART_CODES)
+            if good and rc in WINGET_RESTART_CODES:
+                app.log(f"   {r['name']} is installed; restart your PC to finish.")
+            why = "" if good else update_failure_reason(rc, out_lines, winget=via_winget)
             if good:
                 app._upd_tally[0] += 1
                 app.log(f"[OK]     {r['name']}")
@@ -7911,8 +7922,8 @@ class ProgramsTab(ttk.Frame):
             else:
                 app._upd_tally[1] += 1
                 code = f"{rc:#010x}" if rc is not None else "error"
-                app.log(f"[FAILED] {r['name']} ({'exit' if own_cmd else 'winget'} code {code}).")
-            state[k] = {"phase": "done" if good else "failed", "frac": 1.0}
+                app.log(f"[FAILED] {r['name']} ({'exit' if own_cmd else 'winget'} code {code}): {why}")
+            state[k] = {"phase": "done" if good else "failed", "frac": 1.0, "why": why}
             app.ui(lambda tab=tab, r=r, good=good: tab._row_updated(r, good))
         ok, failed = app._upd_tally
         app.log(f"Done: {ok} succeeded, {failed} failed.")

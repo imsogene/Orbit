@@ -1176,11 +1176,128 @@ def match_installed(rows, progs):
     return rows
 
 
-def run_winget_upgrade(pkg_id, log, progress=None):
+def run_winget_upgrade(pkg_id, log, progress=None, lines=None):
     """Upgrade one package with winget, streaming its useful output lines to the log.
-    progress(phase, fraction): see stream_command."""
+    progress(phase, fraction), lines: see stream_command."""
     return stream_command(["winget", "upgrade", "--id", pkg_id, "--exact", "--silent",
-                           "--accept-package-agreements", "--accept-source-agreements"], log, progress=progress)
+                           "--accept-package-agreements", "--accept-source-agreements"], log, progress=progress,
+                          lines=lines)
+
+
+WINGET_RESTART_CODES = (0x8A150109, 0x8A15010B)   # installed; a restart finishes it (or was started)
+WINGET_REASONS = {   # winget's codes, said plainly and short (one row line); others: winget's own words
+    0x8A15007D: "Installed for your account only: winget won't update it as administrator. Update it inside the app.",
+    0x8A15002B: "winget has no newer version for this install yet. Use Download to get it from the publisher.",
+    0x8A150101: "The program is running. Close it, then try again.",
+    0x8A150103: "A file it needs is in use. Close the program or restart, then try again.",
+    0x8A150102: "Another installation is running. Wait for it to finish, then try again.",
+    0x8A150105: "There isn't enough free disk space.",
+    0x8A150107: "The installer needs an internet connection.",
+    0x8A15010A: "Restart your PC first, then try again.",
+    0x8A15010C: "The installation was cancelled.",
+    0x8A15010D: "Installed in a way this update can't replace (another edition?). Use Download instead.",
+    0x8A15010E: "A newer version is already installed.",
+    0x8A15010F: "Blocked by your organisation's policy.",
+    0x8A150008: "The download failed. Check your connection and try again.",
+    0x8A150011: "The installer didn't match what winget expected. Try again later, or use Download.",
+}
+MSI_REASONS = {
+    1602: "The installation was cancelled.",
+    1603: "The installer failed. Close the program or restart your PC, then try again.",
+    1618: "Another installation is running. Wait for it to finish, then try again.",
+    1638: "Another version is installed in a way this update can't replace. Use Download instead.",
+}
+
+
+def update_failure_reason(rc, lines, winget=True):
+    """Why an update failed, in plain words: from its exit code and the last lines it printed."""
+    for ln in reversed(lines or []):                 # an installer's own exit code, when winget gave it
+        m = re.search(r"[Ii]nstaller failed with exit code:?\s*(-?\d+)", ln)
+        if m:
+            n = int(m.group(1))
+            return MSI_REASONS.get(n, f"The program's installer stopped with exit code {n}.")
+    if rc is None:
+        return "It couldn't be started."
+    if winget:
+        if rc in WINGET_REASONS:
+            return WINGET_REASONS[rc]
+        try:                                         # winget explains its own codes
+            _rc, out, _e = run_cmd(["winget", "error", f"{rc:#x}"], timeout=20)
+            m = re.search(r"0x[0-9a-fA-F]+\s*:\s*\S+\s+(.+)", out)
+            if m:
+                return m.group(1).strip()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    useful = [ln for ln in (lines or []) if len(ln) > 8]
+    return useful[-1].strip()[:200] if useful else f"It stopped with exit code {rc:#x}."
+
+
+def _head_size(url, timeout=10):
+    """The size a download will be (Content-Length), or None."""
+    try:
+        req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": BROWSER_UA})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            n = int(r.headers.get("Content-Length") or 0)
+            return n if n > 0 else None
+    except Exception:
+        return None
+
+
+def _written_size(path):
+    """How much of a file is really on disk. Windows' Delivery Optimization (which winget uses)
+    reserves a download's full size at once and fills it in as it goes, so the plain size says
+    nothing; the allocated size of that sparse file grows with the download."""
+    try:
+        k = ctypes.windll.kernel32
+        k.GetCompressedFileSizeW.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_ulong)]
+        k.GetCompressedFileSizeW.restype = ctypes.c_ulong
+        hi = ctypes.c_ulong(0)
+        lo = k.GetCompressedFileSizeW(path, ctypes.byref(hi))
+        if lo == 0xFFFFFFFF and ctypes.GetLastError():
+            return None
+        return (hi.value << 32) | lo
+    except (OSError, AttributeError):
+        return None
+
+
+def _watch_winget_download(url, progress, stop):
+    """winget prints no progress bar when its output isn't a console, so watch its download
+    instead: the installer fills in under %TEMP%\\WinGet\\<package>.<version>\\, and the server
+    (or the space reserved for it) says how big it will be. The file followed is the one growing
+    fastest (a download winget resumes keeps its old dates). Reports progress("download",
+    0..1) until stop is set."""
+    total = _head_size(url)
+    base = os.path.join(tempfile.gettempdir(), "WinGet")
+    seen, active, last = None, None, 0.0
+    while not stop.wait(0.25):
+        now = {}
+        try:
+            for d in os.scandir(base):
+                if d.is_dir():
+                    for f in os.scandir(d.path):
+                        if f.is_file():
+                            st = os.stat(f.path)   # (the file's own size: a folder listing's lags)
+                            w = _written_size(f.path)
+                            now[f.path] = (st.st_size if w is None else min(w, st.st_size), st.st_size)
+        except OSError:
+            continue
+        if seen is not None:                       # the one filling in fastest (new files count from 0)
+            grew = {path: w - seen.get(path, (0, 0))[0] for path, (w, _full) in now.items()}
+            fastest = max(grew, key=lambda k: grew[k], default=None)
+            if fastest is not None and grew[fastest] > 0:
+                active = fastest
+        seen = now
+        if active in now:
+            got, full = now[active]
+            size = total or full
+            if size and got:
+                frac = min(0.99, got / size)
+                if frac - last >= 0.004:
+                    last = frac
+                    try:
+                        progress("download", frac)
+                    except Exception:
+                        pass
 
 
 _SIZE_UNITS = {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3}
@@ -1200,7 +1317,7 @@ def winget_progress(line):
         return "download", (max(0.0, min(1.0, got / full)) if full > 0 else None)
     low = line.lower()
     if low.startswith("downloading"):
-        return "download", 0.0
+        return "download", None                     # (no bytes yet: the pill says Starting)
     if "starting package install" in low or low.startswith("installing"):
         return "install", None
     if "successfully installed" in low:
@@ -1211,33 +1328,54 @@ def winget_progress(line):
     return None
 
 
-def stream_command(args, log, timeout=1800, progress=None):
+def stream_command(args, log, timeout=1800, progress=None, lines=None):
     """Run a command, sending its output lines to the log. Returns the exit code.
     progress(phase, fraction), if given, hears how far a winget download or install has got
-    (see winget_progress)."""
+    (see winget_progress; a winget download is also watched on disk, see
+    _watch_winget_download). lines, if a list, gets the output lines (for saying why it failed)."""
     proc = subprocess.Popen(
         args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         encoding="utf-8", errors="replace", creationflags=CREATE_NO_WINDOW)
     killer = threading.Timer(timeout, proc.kill)  # never hang forever
     killer.start()
+    watch = None                                   # (the download watcher's stop flag)
     try:
         for raw in proc.stdout:
             for line in raw.replace("\r", "\n").splitlines():
                 line = line.strip()
                 if progress is not None and line:
+                    low = line.lower()
+                    m = re.match(r"downloading\s+(https?://\S+)", line, re.I)
+                    if m and watch is None:
+                        watch = threading.Event()
+                        threading.Thread(target=_watch_winget_download, args=(m.group(1), progress, watch),
+                                         daemon=True).start()
+                    elif watch is not None and ("hash" in low or "starting package install" in low
+                                                or "installing" in low[:12]):
+                        watch.set()                # (downloaded: the install comes next)
                     got = winget_progress(line)
                     if got is not None:
                         try:
                             progress(*got)
                         except Exception:
                             pass
+                    if watch is not None and watch.is_set() and "hash" in low:
+                        try:
+                            progress("download", 1.0)
+                        except Exception:
+                            pass
                 if (not line or re.fullmatch(r"[-\\|/\s]+", line)
                         or any(ch in line for ch in "\u2588\u2592\u2501\u2578\u257a")):
                     continue            # blank lines, spinners and progress bars
+                if lines is not None:
+                    lines.append(line)
+                    del lines[:-12]
                 log("   " + line)
         return proc.wait()
     finally:
         killer.cancel()
+        if watch is not None:
+            watch.set()
 
 
 # ---- Python -----------------------------------------------------------------
