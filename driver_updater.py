@@ -6219,7 +6219,7 @@ class HistoryDialog(tk.Toplevel):
 
 UPDATER_GRADIENT = ("#b2ada9", "#2f8cff")
 UPDATER_LOGOS = {"programs": ("#b2ada9", "#2f8cff"), "python": ("#4f8fe0", "#244f91"),
-                 "dotnet": ("#c0bdba", "#867f79"), "vcredist": ("#b7b3af", "#ada9a5")}
+                 "node": ("#6cc24a", "#2f6b2c"), "dotnet": ("#c0bdba", "#867f79"), "vcredist": ("#b7b3af", "#ada9a5")}
 
 
 def paint_updater_tile(p, kind, cx, cy, s, spin=0.0, px=None):
@@ -6259,6 +6259,16 @@ UPDATER_TABS = {
         strip="Python updates install with winget; pip upgrades run inside the Python they belong to.",
         sec_out="Updates available", sec_ok="Up to date",
         none_out="No Python updates available.", none_ok="No Python found on this PC."),
+    "Node.js": dict(
+        kind="node", noun=("Node.js update", "Node.js updates"),
+        eol_noun=("Node.js version needs attention", "Node.js versions need attention"),
+        sub="Update Node.js and npm to get the latest bug fixes and security patches.",
+        good="Node.js is up to date", good_sub="{n} Node.js installs and npm versions checked - all current.",
+        idle="Keep Node.js up to date", idle_sub="Check every Node.js on this PC against the newest release of its line.",
+        busy_sub="Comparing each Node.js on this PC with the newest release of its line.",
+        strip="Node.js updates install with winget over the old one; npm upgrades run inside the Node.js they belong to.",
+        sec_out="Updates available", sec_ok="Up to date",
+        none_out="No Node.js updates available.", none_ok="No Node.js found on this PC."),
     ".NET": dict(
         kind="dotnet", noun=(".NET update", ".NET updates"),
         eol_noun=(".NET version needs attention", ".NET versions need attention"),
@@ -6402,6 +6412,14 @@ class UpdaterLogo(tk.Canvas):
                              fill=g1, outline="")
             self.create_oval(cx + t - o * 0.2 - e, cy + t + o * 0.2 - e, cx + t - o * 0.2 + e, cy + t + o * 0.2 + e,
                              fill=g1, outline="")
+        elif self.kind == "node":                         # hexagon with JS
+            r = s * 0.2
+            pts = []
+            for k in range(6):
+                a = math.radians(60 * k - 90)
+                pts += [cx + r * math.cos(a), cy + r * math.sin(a)]
+            self.create_polygon(pts, fill="", outline="#ffffff", width=max(2, px(2.6)), joinstyle="round")
+            self.create_text(cx, cy, text="JS", fill="#ffffff", font=(HEAD, max(8, int(s / px(11))), "bold"))
         elif self.kind == "dotnet":                       # ".NET"
             self.create_text(cx, cy, text=".NET", fill="#ffffff", font=(HEAD, max(9, int(s / px(9.5))), "bold"))
         elif self.kind == "vcredist":                     # hexagon with C++
@@ -6682,7 +6700,7 @@ class UpdatesSheet(DragScrollbar, tk.Canvas):
     search sit on the segment row (see SubTabs)."""
 
     ROW_H, HEAD_H, LINE_H = 58, 44, 48
-    EXTRA_NAMES = {"Python": "Python", ".NET": ".NET", "VC++": "Visual C++"}
+    EXTRA_NAMES = {"Python": "Python", "Node.js": "Node.js", ".NET": ".NET", "VC++": "Visual C++"}
 
     def __init__(self, parent, tab):
         tk.Canvas.__init__(self, parent, highlightthickness=0, bd=0)
@@ -7100,7 +7118,7 @@ class ProgramsTab(ttk.Frame):
         # ---- the results panel (as in the mockup) ----
         self.view, self.sel_key = 0, None                 # tab: 0 updates, 1 up to date, 2 skipped
         self.panel = ResultsPanel(self, app, self, self.cfg.get("panel", f"{title} updates"), self._tabs(),
-                                  placeholder="Search " + (title if title in (".NET", "VC++") else title.lower()),
+                                  placeholder="Search " + (title if title in (".NET", "VC++", "Node.js") else title.lower()),
                                   cols=[("Current version", "cur", 120), ("New version", "new", 120),
                                         ("Importance", "imp", 140)])
         self.panel.pack(fill="both", expand=True)
@@ -7541,8 +7559,8 @@ class ProgramsTab(ttk.Frame):
 
     # ---- design three's Updates page: the segment row's tools, and the runtimes ----------------
     SORTS = (("name", "Name"), ("size", "Size"), ("date", "Installed"))
-    FILTERS = (("all", "Everything"), ("Programs", "Programs"), ("Python", "Python"), (".NET", ".NET"),
-               ("VC++", "Visual C++"))
+    FILTERS = (("all", "Everything"), ("Programs", "Programs"), ("Python", "Python"), ("Node.js", "Node.js"),
+               (".NET", ".NET"), ("VC++", "Visual C++"))
 
     def seg_tools(self):
         if self.sheet is None or not self.checked:
@@ -13170,6 +13188,10 @@ SCAN_INFO = {
         ("eye", "Every Python on this PC", "Finds each installed version and where it lives."),
         ("down", "Compared with the latest", "Shows the newest release of each series beside yours."),
         ("tick", "Updated when you say", "Nothing changes until you choose it."))),
+    "node": ("Keep Node.js current", (
+        ("eye", "Every Node.js on this PC", "Finds each installed version and where it lives."),
+        ("down", "Compared with the latest", "Shows the newest release of its line, and npm's, beside yours."),
+        ("tick", "Updated when you say", "Nothing changes until you choose it."))),
     "dotnet": ("Keep .NET current", (
         ("eye", "Runtimes and SDKs", "Lists every .NET runtime and SDK installed on this PC."),
         ("shield", "Security patches", "Compares them with Microsoft's latest releases."),
@@ -13819,6 +13841,7 @@ class PlanetSpin:
         self.tilt = 0.0                                 # radians tipped from its usual tilt (dragged)
         self.dragging = False                           # held by the pointer (frames come first)
         self.fade = 1.0                                 # see-through while it fades in (0..1)
+        self.ahead = True                               # work out the tips round it ahead (for a drag)
         self._getters, self._q = {}, 0                  # tilt step -> its pixel lookup
         self._tables = {}                               # tilt step -> its lookup, as an array
         self._shift = None
@@ -14060,7 +14083,8 @@ class PlanetSpin:
             self._shown_at = now                       # (back on screen: a page was just opened)
         self._used = now
         settled = now - getattr(self, "_shown_at", now) > 1.5 or getattr(self, "dragging", False)
-        if settled and (len(self._tables) < min(N, self.TILT_KEEP) or want not in self._tables):
+        if settled and self.ahead and (len(self._tables) < min(N, self.TILT_KEEP)
+                                                             or want not in self._tables):
             # The tips round the one shown are worked out ahead, a slice a frame (even at rest, so
             # the first drag up or down is ready; not in its first moments on screen, so opening
             # a page stays quick); more time while it is held (frames are quick).
@@ -15840,12 +15864,13 @@ class PackageScanOrb(ScanOrb):
     COLOURS = {   # kind: (OUTER, INNER, GLOW, RIM, RING)
         "programs": ("#2b3fc2", "#b2ada9", "#b1aca8", "#9db4ff", "#4c8dff"),
         "python": ("#1d3f7a", "#4f8fe0", "#3f7fd9", "#9cc3ff", "#ffd43b"),     # blue, with Python's yellow
+        "node": ("#1f4d1d", "#6cc24a", "#4f9a3a", "#b4e39f", "#8fd66b"),
         "dotnet": ("#66615c", "#c0bdba", "#a09b97", "#dfdddc", "#d5d3d1"),
         "vcredist": ("#7b756f", "#b7b3af", "#958f8a", "#e2e0df", "#d3d0ce"),
     }
     CHECK_STEP = {"programs": "winget: newer versions", "python": "Python releases",
-                  "dotnet": ".NET releases", "vcredist": "Visual C++ versions"}
-    LABELS = {"Programs": "Scan Programs", "Python": "Scan Python", ".NET": "Scan .NET",
+                  "node": "Node.js releases", "dotnet": ".NET releases", "vcredist": "Visual C++ versions"}
+    LABELS = {"Programs": "Scan Programs", "Python": "Scan Python", "Node.js": "Scan Node.js", ".NET": "Scan .NET",
               "VC++": "Scan VC++"}
 
     def __init__(self, tab):
@@ -15862,7 +15887,7 @@ class PackageScanOrb(ScanOrb):
             out.append(("deep", "Deeper search"))        # apps winget can't compare, by name
             for ex in getattr(self.tab, "extras", ()):
                 k = str(ex.cfg.get("kind") or ex.label)
-                out.append((k, {"python": "Python releases", "dotnet": ".NET releases",
+                out.append((k, {"python": "Python releases", "node": "Node.js releases", "dotnet": ".NET releases",
                                 "vcredist": "Visual C++ versions"}.get(k, str(ex.label))))
         return out
 
@@ -17419,12 +17444,9 @@ class ShutdownView(tk.Canvas):
                                                  weight="bold" if bold else "normal")
         self.f_status, self.f_sub, self.f_field = f(12), f(10, False), f(11)
         self.f_btn, self.f_note, self.f_cap = f(12), f(9, False), f(10, False)
-        # the countdown's digits: Orbitron (bundled), a digital-clock face; Inter if it's missing
-        have = {n.lower() for n in tkfont.families(self)}
-        if "orbitron semibold" in have:
-            self.f_big = tkfont.Font(root=self, family="Orbitron SemiBold", size=-42)
-        else:
-            self.f_big = tkfont.Font(root=self, family=HEAD, size=-40, weight="bold")
+        # the countdown's digits: the app's own heading face (digits roll in their own slots)
+        self.f_big = tkfont.Font(root=self, family=HEAD, size=-40, weight="bold")
+        self.f_cta = tkfont.Font(root=self, family=HEAD, size=-15, weight="bold")   # (the app's pill buttons)
         self._digit_w = max(self.f_big.measure(d) for d in "0123456789")
         self.bind("<Configure>", lambda _e: self.redraw())
         self.bind("<Motion>", self._motion)
@@ -17439,7 +17461,7 @@ class ShutdownView(tk.Canvas):
         self._digits, self._digits_prev, self._digits_t = "", "", 0.0
         self._job = self.after(200, self._frame)
 
-    FRAME_MS = 33                                         # ~30 fps: plenty for slow, soft motion
+    FRAME_MS = 16                                         # 60 fps
 
     def _frame(self):
         """Redraw every frame while the page shows (and Windows animations are on)."""
@@ -17511,12 +17533,14 @@ class ShutdownView(tk.Canvas):
                 self.create_text(mid, cy, text=ch, font=f, fill=col)
             x += widths[i]
 
-    PHASE_S = 1.4                                         # the shadow's sweep, full <-> half moon
+    PHASE_S = 0.9                                         # the shadow's sweep, full <-> half moon
 
-    def _moon(self, p, cx, cy, r, disc, armed, now, anim, fade=0.62):
-        """Design three: the real Moon inside the dial, faded so the time reads over it. Armed,
-        a shadow sweeps across it to a half moon (the PC is going to sleep); disarmed, it fills
-        back out to a full moon. The shadow's edge is the curved terminator of a real phase."""
+    def _moon(self, p, cx, cy, r, disc, armed, now, anim, fade=0.62, zooming=False, warm=0):
+        """Design three: the real Moon (NASA's LRO map), turning slowly like every page's planet.
+        Armed, a shadow sweeps across it to a half moon (the PC is going to sleep); disarmed, it
+        fills back out to a full moon. The shadow's edge is the curved terminator of a real
+        phase, on the side the planets' light doesn't reach. (fade < 1: the older dial, where
+        the still picture sits faded inside it so the time reads over it.)"""
         want = 1.0 if armed else 0.0
         if getattr(self, "_phase_want", None) != want:
             first = getattr(self, "_phase_want", None) is None
@@ -17525,11 +17549,41 @@ class ShutdownView(tk.Canvas):
         k = min(1.0, (now - self._phase_t) / self.PHASE_S) if anim else 1.0
         k = k * k * (3 - 2 * k)                           # ease in and out
         phase = self._phase = self._phase_from + (want - self._phase_from) * k
+        last = self.__dict__.get("_moon_t", now)
+        self._moon_t = now
+        if anim:                                          # a turn every 24 s, as on the other pages
+            self._moon_turn = self.__dict__.get("_moon_turn", 0.0) + 2 * math.pi / 24 * min(0.1, now - last)
+        if fade >= 1.0 and not zooming:   # (while it zooms: the painted picture, scaled each frame)
+            size = int(round(r / 0.42)) // 8 * 8          # (8-px steps: few sizes)
+            photo = planet_photo(self, "moon", size)
+            sp = PlanetSpin.get(self, "moon", size) if photo is not None else None
+            if sp is not None:                          # (until it is ready: the painted picture below)
+                self.create_image(cx, cy, image=photo)
+                sp.turn = PlanetSpin.START.get("moon", 0.0) + self.__dict__.get("_moon_turn", 0.0)
+                sp.tilt, sp.dragging, sp.fade, sp.backdrop = 0.0, False, 1.0, disc   # (opaque: quicker)
+                sp.ahead = False                        # (it can't be tipped here: no tips worked out ahead)
+                sp.draw(self, cx, cy)
+                if warm and warm != size and not zooming:   # the other size (at rest: the stage's),
+                    if planet_photo(self, "moon", warm) is not None:   # made ready a slice a frame
+                        wsp = PlanetSpin.get(self, "moon", warm)
+                        if wsp is not None:
+                            wsp.ahead = False
+                            if not armed:               # (and the half moon's shadow at that size)
+                                self._phase_shadow(warm, 1.0, blend(disc, "#000000",
+                                                                    0.45 if self.app.theme == "dark" else 0.72))
+                if phase > 0.003:
+                    night = blend(disc, "#000000", 0.45 if self.app.theme == "dark" else 0.72)
+                    shadow = self._phase_shadow(size, phase, night)
+                    if shadow is not None:
+                        self.create_image(cx, cy, image=shadow)
+                return
+        if fade >= 1.0 and not zooming and warm:      # (zooming to the stage: its spinner, a slice a frame)
+            PlanetSpin.get(self, "moon", warm)
         size = r / 0.42                                   # (the disc is 0.42 of the picture)
         p.sprite(("planet_moon", "art"), cx - size / 2, cy - size / 2, size, fade=fade)
         if phase <= 0.003:
             return
-        # the dark side, on the left: from the limb in to the terminator, a half-ellipse whose
+        # the dark side, on the right: from the limb in to the terminator, a half-ellipse whose
         # width shrinks to nothing at half moon; three softer copies feather its edge
         a0 = r * (1.0 - phase)
         steps = 28
@@ -17538,24 +17592,89 @@ class ShutdownView(tk.Canvas):
             limb, term = [], []
             for i in range(steps + 1):
                 sv = -math.pi / 2 + math.pi * i / steps
-                limb += [cx - r * math.cos(sv) - 0.5, cy + r * math.sin(sv)]
-                term += [cx - a * math.cos(sv), cy + r * math.sin(sv)]
+                limb += [cx + r * math.cos(sv) + 0.5, cy + r * math.sin(sv)]
+                term += [cx + a * math.cos(sv), cy + r * math.sin(sv)]
             pts = limb
             for i in range(steps, -1, -1):
                 pts += [term[2 * i], term[2 * i + 1]]
             p.poly(pts, fill=disc, alpha=alpha)
 
-    def _moon_view(self, p, c, bg, cx, cy, R, armed, left, noun, when, tm, now, anim):
+    STAGE_S = 0.9                                         # the moon taking (and leaving) the stage
+
+    def _stage(self, armed, now, anim):
+        """0 at rest, easing to 1 while armed (and back when disarmed)."""
+        want = 1.0 if armed else 0.0
+        if getattr(self, "_stage_want", None) != want:
+            first = getattr(self, "_stage_want", None) is None
+            self._stage_from = want if first else getattr(self, "_stage_v", want)
+            self._stage_want, self._stage_t = want, now
+        k = min(1.0, (now - self._stage_t) / self.STAGE_S) if anim else 1.0
+        k = k * k * (3 - 2 * k)
+        v = self._stage_v = self._stage_from + (want - self._stage_from) * k
+        return v
+
+    PHASE_STEPS = 72                                      # shadow pictures from full to half moon
+
+    def _phase_shadow(self, size, phase, colour):
+        """The night side over the turning Moon, as a see-through picture the size of its
+        picture: from the right-hand limb in to the terminator (an ellipse that closes to a
+        straight line at half moon), with a soft edge. Made per step of the sweep and kept."""
+        step = max(1, min(self.PHASE_STEPS, int(round(phase * self.PHASE_STEPS))))
+        key = (size, step, colour)
+        cache = self.__dict__.setdefault("_shadows", {})
+        img = cache.get(key)
+        if img is not None:
+            return img
+        if len(cache) > self.PHASE_STEPS * 2:
+            cache.clear()
+        try:
+            rr, gg, bb = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
+        except (ValueError, TypeError):
+            rr, gg, bb = 0, 0, 0
+        ph = step / self.PHASE_STEPS
+        S, R = size, size * 0.42
+        c = (S - 1) / 2
+        a_k = 1.0 - ph                                    # the terminator's half-width, in radii
+        soft = max(2.0, R * 0.16)                         # its soft edge (twilight)
+        core = 0.95
+        clear = bytes(4 * S)
+        full = bytes((rr, gg, bb, int(255 * core)))
+
+        def px_at(x, term, limb):
+            t_ = min(1.0, max(0.0, (x - term) / soft + 0.5))
+            cov = t_ * t_ * (3 - 2 * t_) * min(1.0, max(0.0, limb - x + 0.5))
+            return bytes((rr, gg, bb, int(255 * core * cov)))
+        rows = []
+        for y in range(S):
+            dy = y - c
+            if abs(dy) >= R + 0.5:
+                rows.append(clear)
+                continue
+            half = math.sqrt(max(0.0, R * R - dy * dy))
+            limb, term = c + half, c + a_k * half
+            # three runs: the soft edge, the even dark, the limb's last pixel or two (each pixel
+            # worked out only in the two short runs)
+            xa = max(0, int(term - soft / 2))
+            xb = max(xa, min(S, int(term + soft / 2) + 1))
+            xc = max(xb, min(S, int(math.floor(limb - 0.5)) + 1))
+            xt = max(xc, min(S, int(limb + 1.5)))
+            rows.append(clear[:4 * xa] + b"".join(px_at(x, term, limb) for x in range(xa, xb)) + full * (xc - xb)
+                        + b"".join(px_at(x, term, limb) for x in range(xc, xt)) + clear[4 * xt:])
+        try:
+            img = tk.PhotoImage(master=self, data=png_rgba_encode(S, S, b"".join(rows)), format="png")
+        except tk.TclError:
+            return None
+        cache[key] = img
+        return img
+
+    def _moon_view(self, p, c, bg, cx, cy, R, armed, left, noun, when, tm, now, anim, e=0.0, warm=0):
         """Design three: just the Moon (full; a half moon while armed) with a soft glow, and
-        under it, small, the countdown (or the time it's set for)."""
+        under it the countdown (or the time it's set for). e: how far it has taken the stage
+        (0 at rest, 1 armed): the countdown grows and the line under it fades away."""
         px = self.px
         r = R * 0.92
-        glow = c["warn"] if armed and left <= 60 else ("#cfd8ff" if self.app.theme == "dark" else c["accent"])
-        for kk in range(6):                                   # a faint glow round it
-            rr = r + px(2) + kk * px(5)
-            p.oval(cx - rr, cy - rr, cx + rr, cy + rr, outline=glow, width=px(5), alpha=0.05 * (1 - kk / 6) ** 1.5)
-        self._moon(p, cx, cy, r, bg, armed, now, anim, fade=1.0)
-        ty = cy + R + px(26)
+        self._moon(p, cx, cy, r, bg, armed, now, anim, fade=1.0, zooming=0.0 < e < 1.0, warm=warm)
+        ty = cy + R + px(26) + px(14) * e
         if armed:
             secs = max(0, int(math.ceil(left)))
             h_, rem = divmod(secs, 3600)
@@ -17563,16 +17682,19 @@ class ShutdownView(tk.Canvas):
             red = c["bad"]
             if left <= 60 and anim:                           # the last minute pulses
                 red = blend(red, "#ffffff", 0.35 * math.exp(-((1.0 - left % 1.0) * 6.0)))
-            self.f_big.configure(size=-px(26))
-            self._digit_w = max(self.f_big.measure(d) for d in "0123456789")
+            size = int(round(px(26) + (px(44) - px(26)) * e))
+            if self.f_big.cget("size") != -size:
+                self.f_big.configure(size=-size)
+                self._digit_w = max(self.f_big.measure(d) for d in "0123456789")
             self._rolling(text, cx, ty, bg, red, anim)
-            at = f"{noun} at {tm.strftime('%I:%M %p').lstrip('0')} {fmt_when(when).split(' at ')[0]}" if tm else ""
-            self.create_text(cx, ty + px(26), text=at, font=self.f_cap, fill=c["muted"])
+            if e < 0.98:
+                at = f"{noun} at {tm.strftime('%I:%M %p').lstrip('0')} {fmt_when(when).split(' at ')[0]}" if tm else ""
+                self.create_text(cx, ty + px(26), text=at, font=self.f_cap, fill=blend(bg, c["muted"], 1 - e))
         else:
             self._digits = ""
             label = (f"Set for {tm.strftime('%I:%M %p').lstrip('0')} {fmt_when(when).split(' at ')[0]}"
                      if tm else "Pick a time")
-            self.create_text(cx, ty, text=label, font=self.f_status, fill=c["text"])
+            self.create_text(cx, ty, text=label, font=self.f_status, fill=blend(bg, c["text"], 1 - e))
 
     @aa_drawn
     def redraw(self):
@@ -17600,6 +17722,18 @@ class ShutdownView(tk.Canvas):
         fixed = px(62) + px(22) + px(30) + px(48) + px(18) + px(56) + px(14) + px(22) + px(16) + extra
         R = max(px(84), min(px(150), (H - fixed) / 2 - px(14)))
         y = px(8)
+        anim = windows_animations_on()
+        now = time.perf_counter()
+        # design three, armed: the moon takes the stage. Everything else fades out and it grows
+        # to the middle of the page, with only the countdown and Disarm under it (e: 0 -> 1)
+        e = self._stage(armed, now, anim) if DESIGN_THREE else 0.0
+        fade = 1.0 - e
+        app = self.app
+        if abs(app.__dict__.get("_veil_drawn", 1.0) - fade) > 0.003:   # the tab bars fade with it
+            app._veil_drawn = fade
+            for bar in (getattr(app, "section_bar", None), getattr(app, "sub_tabs", None)):
+                if bar is not None:
+                    bar._draw()
 
         # status line
         if armed and left <= 60:
@@ -17611,23 +17745,37 @@ class ShutdownView(tk.Canvas):
             kind, col, head = "shield", c["good"], "Ready to schedule"
         sub = (f"Your PC will {verb} {fmt_when(t.target)}. Disarm any time before then." if armed else
                "Pick what to do and when, then press Arm Schedule.")
-        if DESIGN_THREE and not armed:          # at rest: the poem instead of a status line
+        if fade <= 0.01:
+            pass                                # (the moon has the stage: no status line)
+        elif DESIGN_THREE and not armed:        # at rest: the poem instead of a status line
             self.create_text(cx, y + px(28), text=PLANET_POEMS["shutdown"], font=ScanOrb._poem_font(self, px(17)),
-                             fill=blend(bg, c["text"], 0.84), justify="center")
+                             fill=blend(bg, c["text"], 0.84 * fade), justify="center")
         else:
+            col_f = blend(bg, col, fade)
             tw = self.f_status.measure(head)
-            draw_info_icon(self, kind, cx - tw / 2 - px(14), y + px(14), px(19), col)
-            self.create_text(cx + px(10), y + px(14), text=head, font=self.f_status, fill=col)
-            self.create_text(cx, y + px(40), text=sub, font=self.f_sub, fill=c["muted"], width=W - px(40),
-                             justify="center")
+            draw_info_icon(self, kind, cx - tw / 2 - px(14), y + px(14), px(19), col_f)
+            self.create_text(cx + px(10), y + px(14), text=head, font=self.f_status, fill=col_f)
+            self.create_text(cx, y + px(40), text=sub, font=self.f_sub, fill=blend(bg, c["muted"], fade),
+                             width=W - px(40), justify="center")
 
-        anim = windows_animations_on()
-        now = time.perf_counter()
         dy = y + px(62) + px(22) + R
         when = t.target if armed else t.chosen_ts()
         tm = datetime.datetime.fromtimestamp(when) if when else None
+        stage_btn = None
+        bh = px(46)
+        timer_h, gap1, gap2 = px(44), px(40), px(34)
+        Rb = max(R, min(px(260), W * 0.26, (H - px(60) - timer_h - gap1 - gap2 - bh) / 2))
+        R_rest = R
+        warm = int(round(Rb * 0.92 / 0.42)) // 8 * 8 if e < 0.5 else int(round(R_rest * 0.92 / 0.42)) // 8 * 8
+        if DESIGN_THREE and e > 0:              # where everything goes on the stage
+            top = (H - (2 * Rb + gap1 + timer_h + gap2 + bh)) / 2
+            dyb = top + Rb
+            R, dy = R + (Rb - R) * e, dy + (dyb - dy) * e
+            bw = max(px(220), self.f_cta.measure("Disarm") + px(80))
+            by = dyb + Rb + gap1 + timer_h + gap2 - bh / 2
+            stage_btn = (cx - bw / 2, by, cx + bw / 2, by + bh)
         if DESIGN_THREE:
-            self._moon_view(p, c, bg, cx, dy, R, armed, left, noun, when, tm, now, anim)
+            self._moon_view(p, c, bg, cx, dy, R, armed, left, noun, when, tm, now, anim, e, warm)
         else:
             # the dial, ticking like a quartz clock: 60 marks round the inside and a second hand
             # that jumps one mark each second (a quick step with a slight overshoot) and then sits
@@ -17760,26 +17908,31 @@ class ShutdownView(tk.Canvas):
                 day = fmt_when(when).split(" at ")[0] if when else ""
             self.create_text(cx, dy + R * 0.32, text=day, font=self.f_cap, fill=c["muted"])
 
-        # the two drop-down fields
-        fy0 = dy + R + px(30) + extra
+        # the two drop-down fields (fading out while the moon takes the stage)
+        if DESIGN_THREE and e > 0:              # (they stay where they were at rest)
+            R0 = max(px(84), min(px(150), (H - fixed) / 2 - px(14)))
+            fy0 = y + px(62) + px(22) + 2 * R0 + px(30) + extra
+        else:
+            fy0 = dy + R + px(30) + extra
         fy1 = fy0 + px(48)
         gap = px(12)
         fw = (colw - gap) / 2
         lock = armed
-        for key, x0 in (("action", cx - colw / 2), ("time", cx - colw / 2 + fw + gap)):
+        for key, x0 in (("action", cx - colw / 2), ("time", cx - colw / 2 + fw + gap)) if fade > 0.01 else ():
             x1 = x0 + fw
             hv = pill_hover(self, key, self.hot == key and not lock, self.redraw)
             g = px(3) * hv
             edge = blend(blend(bg, c["text"], 0.22), c["accent"], hv)
             if lock:
                 edge = blend(bg, c["text"], 0.12)
-            p.rrect(x0 - g, fy0 - g, x1 + g, fy1 + g, px(13) + g, fill=blend(bg, c["surface"], 0.6),
+            edge = blend(bg, edge, fade)
+            p.rrect(x0 - g, fy0 - g, x1 + g, fy1 + g, px(13) + g, fill=blend(bg, c["surface"], 0.6 * fade),
                     outline=edge, width=px(1.3))
-            ink = blend(bg, c["text"], 0.45) if lock else c["text"]
+            ink = blend(bg, blend(bg, c["text"], 0.45) if lock else c["text"], fade)
             fcy = (fy0 + fy1) / 2
             if key == "action":
                 a_now = t.scheduled_action if armed else t.action.get()
-                fill_bg = blend(bg, c["surface"], 0.6)
+                fill_bg = blend(bg, c["surface"], 0.6 * fade)
                 draw_power_icon(self, POWER_ICONS[a_now], x0 + px(24), fcy, px(19), ink, fill_bg)
                 self.create_text(x0 + px(44), fcy, text=POWER_ACTIONS[a_now][1], anchor="w", font=self.f_field,
                                  fill=ink)
@@ -17796,6 +17949,20 @@ class ShutdownView(tk.Canvas):
         by1 = by0 + px(56)
         bx0, bx1 = cx - colw / 2, cx + colw / 2
         hv = pill_hover(self, "go", self.hot == "go", self.redraw)
+        if stage_btn is not None:               # (gliding to its place on the stage)
+            bx0, by0, bx1, by1 = (a + (b - a) * e for a, b in zip((bx0, by0, bx1, by1), stage_btn))
+        if DESIGN_THREE and armed:              # Disarm: the app's own solid pill, as on every page
+            dark = self.app.theme == "dark"
+            fill = "#ffffff" if dark else "#1c1b22"
+            bh_, g = by1 - by0, px(3) * hv
+            mid = (by0 + by1) / 2
+            if hv > 0:                          # pointed at: a soft halo round it
+                p.line((bx0 + bh_ / 2 - g, mid, bx1 - bh_ / 2 + g, mid), blend(bg, fill, 0.18 * hv),
+                       bh_ + 2 * g + px(10))
+            p.line((bx0 + bh_ / 2 - g, mid, bx1 - bh_ / 2 + g, mid), fill, bh_ + 2 * g)
+            self.create_text(cx, mid, text="Disarm", font=self.f_cta, fill="#141414" if dark else "#ffffff")
+            self._hits["go"] = (bx0, by0, bx1, by1)
+            return
         label = "Disarm" if armed else "Arm Schedule"
         ink = draw_hollow_pill(p, bx0, by0, bx1, by1, c, bg, "outline" if armed else "primary", True, hv,
                                grad=PILL_GRADIENTS[2], grow=(px(8), px(4)), tint=c["bad"] if armed else None)
@@ -18189,8 +18356,7 @@ def read_system_specs():
         "B=[string]$k.BusType; N=[string]$k.FriendlyName} } }; "
         "[pscustomobject]@{cpu=$c; gpu=$g; mem=$m; os=$o; sys=$s; disks=$d} | ConvertTo-Json -Depth 4 -Compress"
     )
-    proc = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                           "-Command", ps], capture_output=True, text=True, encoding="utf-8",
+    proc = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, text=True, encoding="utf-8",
                           errors="replace", creationflags=CREATE_NO_WINDOW, timeout=90)
     raw = json.loads((proc.stdout or "").strip() or "{}")
 
@@ -19198,8 +19364,7 @@ def windows_popup(title, text, level="Warning"):
               f"$n.ShowBalloonTip(10000, {_ps_quote(title)}, {_ps_quote(text)}, '{level}');"
               "Start-Sleep -Seconds 12; $n.Dispose()")
     try:
-        subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                          "-Command", script], creationflags=CREATE_NO_WINDOW,
+        subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], creationflags=CREATE_NO_WINDOW,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         pass
@@ -22576,6 +22741,7 @@ PAGE_KEYWORDS = {         # extra words the Dashboard's search finds each page b
     "Drivers": "driver windows update hardware wifi wi-fi intel nvidia amd realtek bluetooth audio graphics",
     "Programs": "apps applications software winget update upgrade",
     "Python": "pip",
+    "Node.js": "node nodejs npm javascript js",
     "VC++": "visual c++ redistributable vcredist msvc runtime",
     ".NET": "dotnet runtime sdk framework",
     "Cleanup": "clean cleaner junk temp cache disk space free recycle bin cookies",
@@ -23386,7 +23552,8 @@ class DashboardTab(ttk.Frame):
         pk = {t.label: t for t in app.pkg_tabs}
         areas = [("Drivers", "drivers", app.drivers_page)] + [
             (short, "pkg:" + label, pk.get(label)) for short, label in
-            (("Programs", "Programs"), ("Python", "Python"), (".NET", ".NET"), ("VC++", "VC++"))]
+            (("Programs", "Programs"), ("Python", "Python"), ("Node", "Node.js"), (".NET", ".NET"),
+                              ("VC++", "VC++"))]
         bars, total, checked = [], 0, 0
         for short, key, page in areas:
             r = res.get(key)
@@ -24480,7 +24647,7 @@ SECTIONS = (    # section, its pages (the page notebook's tab names) in segment 
 SECTION_OF = {page: name for name, pages in SECTIONS for page in pages}
 # (the old Monitor and Dashboard pages: no tabs any more, still reached from the palette and tray)
 SECTION_OF["Monitor"] = SECTION_OF["Dashboard"] = "Status"
-SECTION_OF["Python"] = SECTION_OF[".NET"] = SECTION_OF["VC++"] = "Apps"   # (inside Updates now)
+SECTION_OF["Python"] = SECTION_OF["Node.js"] = SECTION_OF[".NET"] = SECTION_OF["VC++"] = "Apps"   # (inside Updates now)
 SUB_LABELS = {"Uninstaller": "Uninstall", "Programs": "Updates", "Startup Apps": "Startup",
               "Shutdown Scheduler": "Shutdown"}
 SECTION_TINTS = {   # section (None: Welcome, Settings): (dark, light) page colour
@@ -25116,6 +25283,7 @@ ABOUT_CREDITS = ("Planet maps: Solar System Scope (solarsystemscope.com), CC BY 
                  "Earth: NASA Blue Marble. "
                  "Pluto: NASA / Johns Hopkins APL / Southwest Research Institute (New Horizons). "
                  "Mercury: NASA / Johns Hopkins APL / Carnegie Institution of Washington (MESSENGER). "
+                 "Moon: NASA's Scientific Visualization Studio, CGI Moon Kit (Lunar Reconnaissance Orbiter). "
                  "Black hole: NASA Goddard Space Flight Center / Jeremy Schnittman (recoloured).")
 
 
@@ -25803,6 +25971,8 @@ class SectionBar(tk.Canvas):
         k = self._hit(e.x, e.y)
         if k is None:
             return None                       # the window drag (bound after this) takes it
+        if self.app.stage_veil() < 0.5:       # (faded away: the moon has the stage; the window still drags)
+            return None
         if k == "Welcome":                    # the Orbit mark: its menu (there is no landing page)
             if time.perf_counter() - getattr(self.app, "_orbit_menu_shut_t", 0.0) < 0.2:
                 return "break"                # (this click just closed it: it stays closed)
@@ -25830,6 +26000,9 @@ class SectionBar(tk.Canvas):
         if self.app.frameless and self._fade:
             self.app.win_controls.set_colors(dict(c, bg=bg))
         dark = _luma(bg) < 0.5
+        veil = self.app.stage_veil()                      # (fading away while the moon has the stage)
+        if veil < 1.0:
+            c = dict(c, text=blend(bg, c["text"], veil))
         on = self.app.current_section()
         names = [n for n, _p in SECTIONS]
         pad, gap, ph = px(18), px(2), px(36)
@@ -25840,9 +26013,9 @@ class SectionBar(tk.Canvas):
         cy = h / 2
         y0, y1 = cy - (ph + px(8)) / 2, cy + (ph + px(8)) / 2
         lift = "#ffffff" if dark else "#000000"
-        track = blend(bg, lift, 0.07 if dark else 0.05)
+        track = blend(bg, lift, (0.07 if dark else 0.05) * veil)
         round_rect(self, x0, y0, x0 + inner + px(8), y1, (y1 - y0) / 2, fill=track,
-                   outline=blend(bg, lift, 0.10 if dark else 0.08))
+                   outline=blend(bg, lift, (0.10 if dark else 0.08) * veil))
         # where every item sits
         slots, x = [], x0 + px(4)
         slots.append(("Welcome", x, x + chip, "disc"))
@@ -25866,6 +26039,7 @@ class SectionBar(tk.Canvas):
             pill = (fa + (target[0] - fa) * ka, fb + (target[1] - fb) * kb)
         self._pill = pill
         pill_on, ink_on = ("#ffffff", "#141414") if dark else ("#1c1b22", "#ffffff")
+        pill_on, ink_on = blend(bg, pill_on, veil), blend(bg, ink_on, veil)
         ink, ink_hi = blend(bg, c["text"], 0.70), c["text"]
         menu_open = getattr(self.app, "_orbit_menu", None) is not None
         for k, a, b, _kind in slots:                      # hover glow under the others
@@ -26923,7 +27097,7 @@ class SubTabs(tk.Canvas):
             self.owner.seg_click(t[1], e)
             return
         k = next((p for p, x0, x1 in self.items if x0 <= e.x <= x1), None)
-        if k:
+        if k and self.app.stage_veil() >= 0.5:
             self.app.open_page_named(k)
 
     @aa_drawn
@@ -26933,6 +27107,9 @@ class SubTabs(tk.Canvas):
         if not c or not self.pages:
             return
         px, bg = self.px, c["bg"]
+        veil = self.app.stage_veil()                      # (fading away while the moon has the stage)
+        if veil < 1.0:
+            c = dict(c, text=blend(bg, c["text"], veil))
         h = self.winfo_height()
         cy, ph, pad, inset = h / 2, px(30), px(14), px(4)
         x, slots = inset, []
@@ -29785,6 +29962,7 @@ class App(tk.Tk):
                "Uninstaller": "Remove programs you no longer need.",
                "Programs": "Keep your apps up to date with Windows Package Manager.",
                "Python": "Every Python on this PC, compared with the newest release of its series.",
+               "Node.js": "Every Node.js on this PC, compared with the newest release of its line.",
                ".NET": "Installed .NET runtimes and SDKs, compared with Microsoft's latest releases.",
                "VC++": "Visual C++ Redistributable packages, compared with the latest supported versions.",
                "Startup Apps": "Check the apps that start with Windows and choose which ones may.",
@@ -29814,6 +29992,17 @@ class App(tk.Tk):
                 welcome.on_hide()
 
     # ---- design three: sections ------------------------------------------------------------
+    def stage_veil(self):
+        """1, or less while the Shutdown page's moon takes the stage (armed): the tab bars fade
+        to 0 with it and take no clicks."""
+        st = getattr(self, "shutdown_tab", None)
+        try:
+            if st is not None and str(self.top_nb.select()) == str(st):
+                return max(0.0, 1.0 - st.view.__dict__.get("_stage_v", 0.0))
+        except (tk.TclError, AttributeError):
+            pass
+        return 1.0
+
     def current_section(self):
         """The open section, or "Welcome" / "Settings" for those two pages."""
         try:
@@ -31421,7 +31610,7 @@ class App(tk.Tk):
     # ---- per-page progress -------------------------------------------------
     # No page shows the bar: the scan orbs show the progress. (Pages keep the status line
     # and, where they have one, the details link.)
-    BARLESS_PAGES = ("Drivers", "Programs", "Python", ".NET", "VC++", "Cleanup", "Uninstaller")
+    BARLESS_PAGES = ("Drivers", "Programs", "Python", "Node.js", ".NET", "VC++", "Cleanup", "Uninstaller")
     NO_PROGRESS_PAGES = ("Welcome", "Settings", "Monitor", "Status", "Shutdown Scheduler",
                          "Analyze", "Purge", "Installers", "Maintenance", "Registry",   # their planet screens show it
                          "Startup Apps",                 # its scan orb shows the progress
@@ -32125,6 +32314,7 @@ PLANET_POEMS = {
     "startup": "The moon climbs slowly, calm and slight;\nonly the few you choose take flight.",
     "programs": "Old stone wears and new stone stays;\nkeep each program in step with the days.",
     "python": "The serpent sheds its weathered skin:\na newer coat, the same within.",
+    "node": "Small parts click and loops run on;\nkeep them fresh and the bugs are gone.",
     "dotnet": "Quiet frameworks hold the walls;\nkeep them sound and nothing falls.",
     "vcredist": "The smallest stones bear the greatest weight;\nkeep them current, keep them straight.",
     "analyze": "The giant's storms are wide and slow;\nfind what has grown, and let it go.",
@@ -32138,7 +32328,7 @@ PLANET_POEMS = {
 SCAN_TITLES = {   # design three: the line under the planet while a page works
     "cleanup": "Looking for clutter", "drivers": "Checking your drivers", "uninstall": "Reading your programs",
     "startup": "Checking startup apps", "programs": "Looking for updates", "python": "Checking Python",
-    "dotnet": "Checking .NET", "vcredist": "Checking Visual C++", "analyze": "Measuring your drive",
+    "node": "Checking Node.js", "dotnet": "Checking .NET", "vcredist": "Checking Visual C++", "analyze": "Measuring your drive",
     "purge": "Finding project leftovers", "installers": "Finding old installers", "maintenance": "Running maintenance",
     "registry": "Reading the registry",
 }

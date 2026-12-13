@@ -48,3 +48,11 @@ Visualization Studio item 13326 (https://svs.gsfc.nasa.gov/13326), public domain
 Credits to show in the app (for example in Settings > About):
   "Earth imagery: NASA Visible Earth / Blue Marble."
   "Planet textures: Solar System Scope (solarsystemscope.com), CC BY 4.0."
+
+The Moon (the Shutdown and Startup pages): NASA's Scientific Visualization Studio, CGI Moon Kit
+(https://svs.gsfc.nasa.gov/4720), colour map from the Lunar Reconnaissance Orbiter Camera (LROC),
+public domain:
+
+  moon_lroc_cgimoonkit_4k.jpg  (lroc_color_poles_4k.tif, 4096 x 2048 with the poles filled in, saved as
+  a quality-95 JPEG; baked at 2048 x 1024 by tools/bake_moon.py, replacing the Solar System Scope
+  moon_2k.jpg in the app)

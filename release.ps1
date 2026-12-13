@@ -71,7 +71,10 @@ git push origin $tag
 $title = "Orbit $version"
 if (Get-Command gh -ErrorAction SilentlyContinue) {
     $notesFile = Join-Path $out "notes.md"
-    [System.IO.File]::WriteAllText($notesFile, $(if ($Notes) { $Notes } else { "Version $version" }))
+    $howto = "**Download Orbit.zip**, unzip it anywhere and run Orbit\Orbit.exe. (Orbit.exe and " +
+             "DriverUpdater.exe are single-file copies used only by older versions' built-in updater.)"
+    $body = $(if ($Notes) { $Notes } else { "Version $version" }) + "`n`n" + $howto
+    [System.IO.File]::WriteAllText($notesFile, $body)
     gh release create $tag @files `
         --repo $repo --title $title --notes-file $notesFile
     Write-Host "Published: https://github.com/$repo/releases/tag/$tag" -ForegroundColor Green
@@ -86,5 +89,7 @@ if (Get-Command gh -ErrorAction SilentlyContinue) {
     Write-Host "       DriverUpdater.exe, DriverUpdater.exe.sha256"
     Write-Host "       (the zip updates the folder build; the exes update older single-file copies)"
     Write-Host "  2. Write what's new (one change per line, starting with '- ')."
+    Write-Host "     End it with: Download Orbit.zip, unzip it and run Orbit\Orbit.exe (the single-file"
+    Write-Host "     exes are only for older versions' built-in updater)."
     Write-Host "  3. Press 'Publish release'."
 }

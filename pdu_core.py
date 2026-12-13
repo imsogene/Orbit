@@ -109,8 +109,7 @@ def get_installed_drivers():
         "Sort-Object DeviceName | ConvertTo-Json -Compress"
     )
     proc = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive",
-         "-ExecutionPolicy", "Bypass", "-Command", ps],
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         creationflags=CREATE_NO_WINDOW, timeout=180,
     )
@@ -288,7 +287,7 @@ if ($new -and $new.SequenceNumber -ne $before) {
 
 def _powershell(script, timeout=300):
     proc = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         creationflags=CREATE_NO_WINDOW, timeout=timeout)
     return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
@@ -1419,6 +1418,208 @@ def check_python():
     return rows, note
 
 
+# ---- Node.js ----------------------------------------------------------------
+NODE_INDEX_URL = "https://nodejs.org/dist/index.json"
+NODE_EOL_URL = "https://endoflife.date/api/nodejs.json"
+NODE_DOWNLOADS_URL = "https://nodejs.org/en/download"
+NPM_LATEST_URL = "https://registry.npmjs.org/npm/latest"
+NPM_PAGE_URL = "https://www.npmjs.com/package/npm"
+NODE_WINGET_IDS = ("OpenJS.NodeJS.{major}", "OpenJS.NodeJS.LTS", "OpenJS.NodeJS")
+
+
+def get_installed_nodes():
+    """[(version, node.exe path)]: the Node.js on PATH, the usual install folders and
+    nvm-windows' versions. Version without the leading 'v'."""
+    found, seen = [], set()
+
+    def add(path):
+        if not path:
+            return
+        key = os.path.normcase(os.path.realpath(path))
+        if key in seen or not os.path.isfile(path):
+            return
+        seen.add(key)
+        try:
+            rc, out, _ = run_cmd([path, "--version"], timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return
+        v = out.strip().lstrip("v")
+        if rc == 0 and re.fullmatch(r"\d+\.\d+\.\d+(-[\w.]+)?", v):
+            found.append((v, path))
+
+    for env in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"):
+        base = os.environ.get(env)
+        if base:
+            add(os.path.join(base, "nodejs", "node.exe"))
+    add(shutil.which("node"))
+    nvm = os.environ.get("NVM_HOME") or os.path.join(os.environ.get("APPDATA", ""), "nvm")
+    try:
+        for d in sorted(os.listdir(nvm)):
+            if re.fullmatch(r"v?\d+\.\d+\.\d+", d):
+                add(os.path.join(nvm, d, "node.exe"))
+    except OSError:
+        pass
+    return found
+
+
+def node_range_ok(spec, ver):
+    """Does Node `ver` meet an npm engines range such as '^20.17.0 || >=22.9.0'?
+    Covers the forms npm uses (>=, ^, ~, x.y.z); anything else counts as met."""
+    have = vkey(ver, 3)
+    for part in (spec or "").split("||"):
+        ok = True
+        for term in part.split():
+            m = re.fullmatch(r"(>=|>|\^|~|=)?v?(\d+)(?:\.(\d+|x|\*))?(?:\.(\d+|x|\*))?", term)
+            if not m:
+                continue
+            op = m.group(1) or "="
+            nums = [int(g) if g and g.isdigit() else 0 for g in m.group(2, 3, 4)]
+            want = tuple(nums)
+            if op == ">=":
+                ok &= have >= want
+            elif op == ">":
+                ok &= have > want
+            elif op == "^":
+                ok &= have >= want and have[0] == want[0]
+            elif op == "~":
+                ok &= have >= want and have[:2] == want[:2]
+            else:
+                ok &= have[0] == want[0] and (m.group(3) in (None, "x", "*") or have[1] == want[1])
+        if ok:
+            return True
+    return not (spec or "").strip()
+
+
+def get_npm_version(node_path):
+    """The npm bundled beside one node.exe, or None."""
+    cli = os.path.join(os.path.dirname(node_path), "node_modules", "npm", "bin", "npm-cli.js")
+    if not os.path.isfile(cli):
+        return None, cli
+    try:
+        rc, out, _ = run_cmd([node_path, cli, "--version"], timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None, cli
+    v = out.strip().splitlines()[-1].strip() if out.strip() else ""
+    return (v if rc == 0 and re.fullmatch(r"\d+\.\d+\.\d+", v) else None), cli
+
+
+def check_node():
+    nodes = get_installed_nodes()
+    index = http_get_json([NODE_INDEX_URL], timeout=45)
+    releases = [(vkey(e["version"], 3), e["version"].lstrip("v"), e.get("lts"))
+                for e in index if isinstance(e, dict) and isinstance(e.get("version"), str)]
+    if not releases:
+        raise RuntimeError("nodejs.org returned no releases")
+    try:
+        eol = {str(e.get("cycle")): e.get("eol") for e in http_get_json([NODE_EOL_URL])
+               if isinstance(e, dict)}
+    except Exception:
+        eol = {}
+    today = datetime.date.today().isoformat()
+    have_winget = winget_available() if nodes else False
+    winget_cache = {}
+
+    def winget_for(major, latest):
+        """The winget package that installs exactly `latest`, or ''."""
+        if not have_winget:
+            return ""
+        for pat in NODE_WINGET_IDS:
+            wid = pat.format(major=major)
+            if wid not in winget_cache:
+                winget_cache[wid] = winget_latest_version(wid)
+            if winget_cache[wid] and vkey(winget_cache[wid], 3) == vkey(latest, 3):
+                return wid
+        return ""
+
+    rows, majors = [], set()
+    nvm = os.path.normcase(os.environ.get("NVM_HOME") or os.path.join(os.environ.get("APPDATA", ""), "nvm"))
+    for v, path in nodes:
+        major = int(v.split(".")[0])
+        majors.add(major)
+        name, note = f"Node.js {v}", f"Location: {path}"
+        line = [r for r in releases if r[0][0] == major]
+        if "-" in v or not line:
+            rows.append(make_row(name, v, "", "info" if "-" in v else "unknown", "",
+                                 note + (". Pre-release build, not compared." if "-" in v
+                                         else f". Node.js {major} is not in nodejs.org's release list.")))
+            continue
+        latest = max(line)[1]
+        lts = max(line)[2]
+        url = f"https://nodejs.org/en/blog/release/v{latest}"
+        e = eol.get(str(major))
+        past = e is True or (isinstance(e, str) and e <= today)
+        if lts:
+            note += f". Node.js {major} is an LTS line ({lts})"
+        elif major % 2:
+            note += f". Node.js {major} is a short-lived odd-numbered line"
+        if vkey(latest, 3) > vkey(v, 3):
+            if os.path.normcase(path).startswith(nvm + os.sep):
+                rows.append(make_row(name, v, latest, "update", "", note + f". Installed with nvm: run  nvm install {latest}",
+                                     url, selectable=False))
+                continue
+            wid = winget_for(major, latest)
+            if wid:
+                rows.append(make_row(name, v, latest, "update", wid,
+                                     note + f". Updates with winget ({wid}), which installs over this one.", url,
+                                     selectable=True,
+                                     cmd=["winget", "install", "--id", wid, "--exact", "--version", latest,
+                                          "--silent", "--accept-package-agreements", "--accept-source-agreements",
+                                          "--disable-interactivity"]))
+            else:
+                rows.append(make_row(name, v, latest, "update", "",
+                                     note + ". Get the installer from nodejs.org.", url, selectable=False))
+        elif past:
+            rows.append(make_row(name, v, latest, "eol", "",
+                                 note + ". This line no longer receives security fixes.", NODE_DOWNLOADS_URL))
+        else:
+            rows.append(make_row(name, v, latest, "ok", "", note + ".", url))
+
+    # npm, one row per Node.js. A registry problem only affects these rows.
+    try:
+        npm = http_get_json([NPM_LATEST_URL], timeout=45)
+        npm_latest = str(npm.get("version") or "")
+        npm_needs = str((npm.get("engines") or {}).get("node") or "")
+        npm_err = None if npm_latest else "no version"
+    except Exception as e:
+        npm_latest, npm_needs, npm_err = "", "", str(e)
+    for v, path in nodes:
+        current, cli = get_npm_version(path)
+        name, where = f"npm (Node.js {v})", f"Location: {os.path.dirname(path)}. "
+        if current is None:
+            rows.append(make_row(name, "not installed", "", "info", "npm",
+                                 where + "npm was not found beside this Node.js.", NPM_PAGE_URL))
+        elif npm_err:
+            rows.append(make_row(name, current, "", "unknown", "npm",
+                                 where + f"Couldn't read the npm registry ({npm_err}).", NPM_PAGE_URL))
+        elif not node_range_ok(npm_needs, v):
+            rows.append(make_row(name, current, "", "info", "npm",
+                                 where + f"Newest npm is {npm_latest}, but it needs Node.js {npm_needs}; "
+                                 "update Node.js first.", NPM_PAGE_URL))
+        elif vkey(npm_latest, 3) > vkey(current, 3):
+            rows.append(make_row(name, current, npm_latest, "update", "npm",
+                                 where + f"Updates npm for this Node.js with:  npm install -g npm@{npm_latest}",
+                                 NPM_PAGE_URL, selectable=True,
+                                 cmd=[path, cli, "install", "-g", f"npm@{npm_latest}", "--no-fund",
+                                      "--no-audit", "--loglevel", "warn"]))
+        else:
+            rows.append(make_row(name, current, npm_latest, "ok", "npm", where.strip(), NPM_PAGE_URL))
+
+    lts_lines = [r for r in releases if r[2]]
+    if nodes and lts_lines:
+        newest = max(lts_lines)
+        if newest[0][0] > max(majors):
+            rows.append(make_row(
+                f"Node.js {newest[0][0]} (newest LTS)", "not installed", newest[1], "info", "",
+                f"A newer long-term support line is out ({newest[2]}). Installing it replaces the Node.js "
+                "in Program Files, so check your projects support it first.",
+                f"https://nodejs.org/en/blog/release/v{newest[1]}", selectable=False))
+    note = ("Patch and minor updates stay on your Node.js line (for example 22.11 to 22.20). "
+            "npm rows update npm itself for that one Node.js.")
+    if not nodes:
+        note = "No Node.js was found on this PC."
+    return rows, note
+
+
 # ---- .NET -------------------------------------------------------------------
 RUNTIME_RE = re.compile(r"^(Microsoft\.[\w.]+)\s+(\d+\.\d+\.\d+(?:-[\w.]+)?)\s+\[(.+)\]\s*$")
 SDK_RE = re.compile(r"^(\d+\.\d+\.\d+(?:-[\w.]+)?)\s+\[(.+)\]\s*$")
@@ -1550,8 +1751,7 @@ ConvertTo-Json -InputObject @($r) -Compress
 
 
 def get_installed_vcredists():
-    rc, out, err = run_cmd(["powershell", "-NoProfile", "-NonInteractive",
-                            "-ExecutionPolicy", "Bypass", "-Command", VC_PS], timeout=120)
+    rc, out, err = run_cmd(["powershell", "-NoProfile", "-NonInteractive", "-Command", VC_PS], timeout=120)
     out = out.strip()
     if not out:
         if rc != 0:
@@ -1631,6 +1831,10 @@ def package_tab_specs():
              url_label="Open python.org",
              blurb="Every Python found on this PC, compared with the newest release of its "
                    "series, plus the pip version inside each one."),
+        dict(title="Node.js", checker=check_node, default_url=NODE_DOWNLOADS_URL,
+             url_label="Open nodejs.org",
+             blurb="Every Node.js found on this PC, compared with the newest release of its "
+                   "line, plus the npm version beside each one."),
         dict(title=".NET", checker=check_dotnet, default_url=DOTNET_DOWNLOADS_URL,
              url_label="Open .NET downloads",
              blurb="Installed .NET runtimes and SDKs, compared with Microsoft's latest releases."),
@@ -3097,9 +3301,7 @@ def verify_startup_entries(entries, timeout=180):
         "  if($s.SignerCertificate){$r.signer=$s.SignerCertificate.GetNameInfo('SimpleName',$false)};"
         "  $r.company=[string](Get-Item -LiteralPath $p).VersionInfo.CompanyName };"
         " $out+=[pscustomobject]$r }; ConvertTo-Json -InputObject $out -Compress")
-    enc = __import__("base64").b64encode(script.encode("utf-16-le")).decode("ascii")
-    rc, out, err = run_cmd(["powershell", "-NoProfile", "-NonInteractive",
-                            "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc], timeout=timeout)
+    rc, out, err = run_cmd(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], timeout=timeout)
     try:
         info = {r["path"]: r for r in json.loads(out.strip() or "[]")}
     except ValueError:
