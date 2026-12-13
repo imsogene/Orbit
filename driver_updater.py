@@ -16649,6 +16649,12 @@ POWER_ACTIONS = {          # action: (verb, noun, what Windows does to open prog
     "sleep": ("go to sleep", "Sleep", "keeps your programs open"),
     "hibernate": ("hibernate", "Hibernate", "saves your programs to disk and turns off"),
 }
+POWER_POEMS = {           # design three: what the armed Shutdown page fades in when left alone
+    "shutdown": "The last light dims, the day is through;\nthe house grows still, and so can you.",
+    "restart": "It shuts its eyes but will not stay:\na moment's dark, a brand-new day.",
+    "sleep": "The screen grows dim, the fans fall still;\nit naps a while and wakes at your will.",
+    "hibernate": "Like bears beneath the winter snow,\nit keeps your work and sleeps below.",
+}
 POWER_TASK = "Scheduled power action"        # Task Scheduler task (in STARTUP_TASK_PATH) for sleep/hibernate
 
 
@@ -17447,6 +17453,7 @@ class ShutdownView(tk.Canvas):
         # the countdown's digits: the app's own heading face (digits roll in their own slots)
         self.f_big = tkfont.Font(root=self, family=HEAD, size=-40, weight="bold")
         self.f_cta = tkfont.Font(root=self, family=HEAD, size=-15, weight="bold")   # (the app's pill buttons)
+        self.f_label = tkfont.Font(root=self, family=HEAD, size=-15, weight="bold")   # (what the countdown is for)
         self._digit_w = max(self.f_big.measure(d) for d in "0123456789")
         self.bind("<Configure>", lambda _e: self.redraw())
         self.bind("<Motion>", self._motion)
@@ -17492,6 +17499,79 @@ class ShutdownView(tk.Canvas):
     def _motion(self, e):
         self._set_hot(self._hit(e.x, e.y))
 
+    IDLE_S = 5.0                                          # armed and left alone this long: it dims
+    DIM_IN_S, DIM_OUT_S = 1.6, 0.35                       # (slowly down, quickly back)
+    WORD_WAIT, WORD_GAP, WORD_S = 0.9, 0.32, 1.1          # the poem: first word, between words, each fade
+
+    def _woke(self, _e=None):
+        """Any pointer or key: awake (the page brightens and the poem fades away)."""
+        self._input_t = time.perf_counter()
+
+    def _dim(self, armed, settled, now, anim):
+        """How far the armed page has dimmed (0..1), and seconds since it began to (for the poem)."""
+        if "_input_t" not in self.__dict__:
+            self._input_t = now
+            for seq in ("<Motion>", "<Key>", "<MouseWheel>", "<Button>"):
+                self.bind_all(seq, self._woke, add="+")
+        want = 1.0 if armed and settled and now - self._input_t > self.IDLE_S else 0.0
+        last = self.__dict__.get("_dim_t", now)
+        self._dim_t = now
+        v = self.__dict__.get("_dim_v", 0.0)
+        if not anim:
+            if want and v <= 0.0:
+                self._dim_from = now - 1e3              # (no animation: the poem shows at once)
+            v = want
+        elif want > v:
+            if v <= 0.0:
+                self._dim_from = now                    # (the poem starts with it)
+            v = min(want, v + (now - last) / self.DIM_IN_S)
+        else:
+            v = max(want, v - (now - last) / self.DIM_OUT_S)
+        self._dim_v = v
+        return v * v * (3 - 2 * v), now - self.__dict__.get("_dim_from", now)
+
+    def _poem_in(self, cx, cy, poem, font, col, bg, since, k):
+        """The poem centred on (cx, cy), each word fading in a moment after the one before
+        (since: seconds since the page began to dim; k: all of it fading out again on waking)."""
+        lines = poem.split("\n")
+        lh = font.metrics("linespace") * 1.15
+        sp = font.measure(" ")
+        y = cy - lh * len(lines) / 2 + lh / 2
+        n = 0
+        for line in lines:
+            words = line.split(" ")
+            widths = [font.measure(wd) for wd in words]
+            x = cx - (sum(widths) + sp * (len(words) - 1)) / 2
+            for wd, ww in zip(words, widths):
+                a = max(0.0, min(1.0, (since - self.WORD_WAIT - n * self.WORD_GAP) / self.WORD_S))
+                a = a * a * (3 - 2 * a) * k
+                if a > 0.004:
+                    self.create_text(x, y, text=wd, font=font, fill=blend(bg, col, a), anchor="w")
+                x += ww + sp
+                n += 1
+            y += lh
+
+    def _dim_veil(self, size, k, colour):
+        """A see-through square of the page colour over the Moon (k: how much), made per step."""
+        step = max(1, min(16, int(round(k * 16))))
+        key = (size, step, colour)
+        cache = self.__dict__.setdefault("_veils", {})
+        img = cache.get(key)
+        if img is None:
+            if len(cache) > 40:
+                cache.clear()
+            try:
+                rr, gg, bb = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
+            except (ValueError, TypeError):
+                return None
+            px_ = bytes((rr, gg, bb, int(255 * 0.8 * step / 16)))
+            try:
+                img = cache[key] = tk.PhotoImage(master=self, data=png_rgba_encode(size, size, px_ * (size * size), 1),
+                                                 format="png")
+            except tk.TclError:
+                return None
+        return img
+
     def _click(self, e):
         k = self._hit(e.x, e.y)
         if k == "go":
@@ -17535,7 +17615,7 @@ class ShutdownView(tk.Canvas):
 
     PHASE_S = 0.9                                         # the shadow's sweep, full <-> half moon
 
-    def _moon(self, p, cx, cy, r, disc, armed, now, anim, fade=0.62, zooming=False, warm=0):
+    def _moon(self, p, cx, cy, r, disc, armed, now, anim, fade=0.62, zooming=False, warm=0, dim=0.0):
         """Design three: the real Moon (NASA's LRO map), turning slowly like every page's planet.
         Armed, a shadow sweeps across it to a half moon (the PC is going to sleep); disarmed, it
         fills back out to a full moon. The shadow's edge is the curved terminator of a real
@@ -17576,6 +17656,10 @@ class ShutdownView(tk.Canvas):
                     shadow = self._phase_shadow(size, phase, night)
                     if shadow is not None:
                         self.create_image(cx, cy, image=shadow)
+                if dim > 0.01:                          # (left alone while armed: dimmed)
+                    veil = self._dim_veil(size, dim, disc)
+                    if veil is not None:
+                        self.create_image(cx, cy, image=veil)
                 return
         if fade >= 1.0 and not zooming and warm:      # (zooming to the stage: its spinner, a slice a frame)
             PlanetSpin.get(self, "moon", warm)
@@ -17670,11 +17754,21 @@ class ShutdownView(tk.Canvas):
     def _moon_view(self, p, c, bg, cx, cy, R, armed, left, noun, when, tm, now, anim, e=0.0, warm=0):
         """Design three: just the Moon (full; a half moon while armed) with a soft glow, and
         under it the countdown (or the time it's set for). e: how far it has taken the stage
-        (0 at rest, 1 armed): the countdown grows and the line under it fades away."""
+        (0 at rest, 1 armed): the countdown grows and the line under it fades away. Armed and
+        left alone, it dims and a poem for what is scheduled fades in over the Moon."""
         px = self.px
+        dim, since = self._dim(armed, e >= 1.0, now, anim)
+        lit = 1.0 - 0.75 * dim                            # (the label and countdown, dimmed)
         r = R * 0.92
-        self._moon(p, cx, cy, r, bg, armed, now, anim, fade=1.0, zooming=0.0 < e < 1.0, warm=warm)
-        ty = cy + R + px(26) + px(14) * e
+        self._moon(p, cx, cy, r, bg, armed, now, anim, fade=1.0, zooming=0.0 < e < 1.0, warm=warm, dim=dim)
+        ty = cy + R + px(26) + px(48) * e
+        if armed and e > 0.01:                            # what the countdown is for
+            verb = POWER_ACTIONS.get(self.tab.scheduled_action, POWER_ACTIONS["shutdown"])[0]
+            self.create_text(cx, cy + R + px(30), text=f"Your PC will {verb} in", font=self.f_label,
+                             fill=blend(bg, c["text"], 0.8 * e * lit))
+        if armed and dim > 0.01:                          # left alone: the poem, word by word
+            poem = POWER_POEMS.get(self.tab.scheduled_action, POWER_POEMS["shutdown"])
+            self._poem_in(cx, cy, poem, ScanOrb._poem_font(self, px(22)), c["text"], bg, since, dim)
         if armed:
             secs = max(0, int(math.ceil(left)))
             h_, rem = divmod(secs, 3600)
@@ -17682,6 +17776,7 @@ class ShutdownView(tk.Canvas):
             red = c["bad"]
             if left <= 60 and anim:                           # the last minute pulses
                 red = blend(red, "#ffffff", 0.35 * math.exp(-((1.0 - left % 1.0) * 6.0)))
+            red = blend(bg, red, lit)
             size = int(round(px(26) + (px(44) - px(26)) * e))
             if self.f_big.cget("size") != -size:
                 self.f_big.configure(size=-size)
@@ -17763,7 +17858,7 @@ class ShutdownView(tk.Canvas):
         tm = datetime.datetime.fromtimestamp(when) if when else None
         stage_btn = None
         bh = px(46)
-        timer_h, gap1, gap2 = px(44), px(40), px(34)
+        timer_h, gap1, gap2 = px(44) + px(34), px(40), px(34)
         Rb = max(R, min(px(260), W * 0.26, (H - px(60) - timer_h - gap1 - gap2 - bh) / 2))
         R_rest = R
         warm = int(round(Rb * 0.92 / 0.42)) // 8 * 8 if e < 0.5 else int(round(R_rest * 0.92 / 0.42)) // 8 * 8
@@ -17953,14 +18048,15 @@ class ShutdownView(tk.Canvas):
             bx0, by0, bx1, by1 = (a + (b - a) * e for a, b in zip((bx0, by0, bx1, by1), stage_btn))
         if DESIGN_THREE and armed:              # Disarm: the app's own solid pill, as on every page
             dark = self.app.theme == "dark"
-            fill = "#ffffff" if dark else "#1c1b22"
+            fill = blend(bg, "#ffffff" if dark else "#1c1b22", 1.0 - 0.75 * self.__dict__.get("_dim_v", 0.0) ** 2)
             bh_, g = by1 - by0, px(3) * hv
             mid = (by0 + by1) / 2
             if hv > 0:                          # pointed at: a soft halo round it
                 p.line((bx0 + bh_ / 2 - g, mid, bx1 - bh_ / 2 + g, mid), blend(bg, fill, 0.18 * hv),
                        bh_ + 2 * g + px(10))
             p.line((bx0 + bh_ / 2 - g, mid, bx1 - bh_ / 2 + g, mid), fill, bh_ + 2 * g)
-            self.create_text(cx, mid, text="Disarm", font=self.f_cta, fill="#141414" if dark else "#ffffff")
+            self.create_text(cx, mid, text="Disarm", font=self.f_cta,
+                             fill=blend(fill, "#141414" if dark else "#ffffff", 1.0 - 0.75 * self.__dict__.get("_dim_v", 0.0) ** 2))
             self._hits["go"] = (bx0, by0, bx1, by1)
             return
         label = "Disarm" if armed else "Arm Schedule"
@@ -26056,8 +26152,11 @@ class SectionBar(tk.Canvas):
                 cover = max(0.0, min(b, pill[1]) - max(a, pill[0])) / max(1.0, b - a)
             col = blend(blend(ink, ink_hi, self.hov.get(k, 0.0)), ink_on, cover)
             if kind == "disc":
-                (draw_orbit_glyph if k == "Welcome" else draw_gear_glyph)(
-                    self, (a + b) / 2, cy, chip * 0.62, col, max(1.0, px(1.5)))
+                if k == "Welcome":                        # (its hole fades with the bar too)
+                    draw_orbit_glyph(self, (a + b) / 2, cy, chip * 0.62, col, max(1.0, px(1.5)),
+                                     hole=blend(bg, "#050507", veil))
+                else:
+                    draw_gear_glyph(self, (a + b) / 2, cy, chip * 0.62, col, max(1.0, px(1.5)))
             else:
                 self.create_text((a + b) / 2, cy, text=k, font=self.f_tab, fill=col)
 
