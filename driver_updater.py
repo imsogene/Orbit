@@ -4509,7 +4509,7 @@ def _squash_push(w, direction, redraw):
         except tk.TclError:
             return
         if st["amt"] > 0:
-            st["job"] = w.after(16, frame)
+            st["job"] = w.after(next_frame(), frame)
     if st["job"] is None:
         frame()
 
@@ -4601,8 +4601,8 @@ class DragScrollbar:
             except tk.TclError:
                 return
             if time.perf_counter() - self.__dict__.get("_sb_shown", -99.0) < SB_IN_S:
-                self._sb_in_job = self.after(16, frame)
-        self._sb_in_job = self.after(16, frame)
+                self._sb_in_job = self.after(next_frame(), frame)
+        self._sb_in_job = self.after(next_frame(), frame)
 
     def _sb_fade(self):
         self._sb_fade_job = None
@@ -6699,14 +6699,19 @@ class UpdatesSheet(DragScrollbar, tk.Canvas):
     them), then 'Up to Date Apps' listing everything already current. Sorting, Filter and
     search sit on the segment row (see SubTabs)."""
 
-    ROW_H, HEAD_H, LINE_H = 58, 44, 48
+    ROW_H, HEAD_H, LINE_H, GROUP_H, PKG_H = 58, 44, 48, 44, 26
     EXTRA_NAMES = {"Python": "Python", "Node.js": "Node.js", ".NET": ".NET", "VC++": "Visual C++"}
+    GROUP_NOUNS = {"Python": "Python packages", "Node.js": "Node.js packages", ".NET": ".NET runtimes",
+                   "VC++": "Visual C++ runtimes"}
+    PKG_STATES = ("Installing", "Updated", "Download", "Queued", "Starting", "Update", "Retry", "100%")
 
     def __init__(self, parent, tab):
         tk.Canvas.__init__(self, parent, highlightthickness=0, bd=0)
         self.tab, self.app, self.px = tab, tab.app, tab.app.px
         self.offset, self.hover, self._hits, self._imgs = 0.0, None, [], {}
-        self.open = set()                         # runtimes opened to their rows
+        self.closed = set()                       # runtime groups folded shut (open to start)
+        self.f_pkg = tkfont.Font(root=self, family=FONT, size=9)           # the package table's text
+        self.f_pkgb = tkfont.Font(root=self, family=HEAD, size=9, weight="bold")
         self._shown, self._anim_job = {}, None    # each updating pill's fill as drawn; its next frame
         self.f_head = tkfont.Font(root=self, family=HEAD, size=10, weight="bold")
         self.f_count = tkfont.Font(root=self, family=HEAD, size=10)
@@ -6770,14 +6775,9 @@ class UpdatesSheet(DragScrollbar, tk.Canvas):
             rows = self._sorted([r for r in t._visible_out() if self._match(r)])
             if not rows:
                 continue
-            if main:                                   # (a line that opens; on its own, a section)
-                out.append(("more", (t, rows)))
-                if t.label in self.open:
-                    out += [("row", (t, r)) for r in rows]
-            else:
-                out.append(("head", (f"{self.EXTRA_NAMES.get(t.label, t.label)} updates", len(rows),
-                                     t if t._selectable() else None)))
-                out += [("row", (t, r)) for r in rows]
+            out.append(("group", (t, rows)))           # '3 Python packages', folds open and shut
+            if t.label not in self.closed:
+                out += [("pkg", (t, r)) for r in rows]
         cur = []
         for t in owners:
             cur += [(t, r) for r in t._visible_current() if self._match(r)]
@@ -6792,7 +6792,8 @@ class UpdatesSheet(DragScrollbar, tk.Canvas):
 
     def _h(self, kind):
         px = self.px
-        return px({"head": self.HEAD_H, "row": self.ROW_H, "more": self.LINE_H, "note": 40}[kind])
+        return px({"head": self.HEAD_H, "row": self.ROW_H, "more": self.LINE_H, "note": 40,
+                   "group": self.GROUP_H, "pkg": self.PKG_H}[kind])
 
     def _content_h(self):
         """The page's height, as of the last drawing (redraw works it out once from lines():
@@ -6848,7 +6849,8 @@ class UpdatesSheet(DragScrollbar, tk.Canvas):
         elif kind == "all":
             data.start_update(data._selectable())
         elif kind == "more":
-            self.open.symmetric_difference_update({data.label})
+            self.closed.symmetric_difference_update({data.label})
+            self._total = None
             self.redraw()
 
     def _menu(self, e):
@@ -6873,6 +6875,111 @@ class UpdatesSheet(DragScrollbar, tk.Canvas):
         self.create_image(x, cy - s / 2, image=tile_photo(self, s, col, bg), anchor="nw")
         first = next((ch for ch in r["name"] if ch.isalnum()), "?")
         self.create_text(x + s / 2, cy, text=first.upper(), fill="#ffffff", font=self.f_title)
+
+    @staticmethod
+    def _short(name):
+        """A runtime's name, trimmed for the table ('Visual C++ 2015-2022 (x64)')."""
+        n = re.sub(r"^Microsoft\s+", "", name)
+        n = re.sub(r"\s+Redistributable", "", n)
+        return re.sub(r"\s+-\s+[\d.]+$", "", n)
+
+    @staticmethod
+    def _pkg_desc(t, r):
+        """A short, specific line on what a runtime package is and does, for the table's
+        middle column (like a package manager's one-line description)."""
+        name = r["name"]
+        low = name.lower()
+        ver = re.search(r"(\d+(?:\.\d+)+)", name)
+        ver = ver.group(1) if ver else ""
+        series = ".".join(ver.split(".")[:2])
+        if low.startswith("pip"):
+            return f"Package installer for Python {ver}: fetches libraries from PyPI"
+        if low.startswith("python"):
+            if "newest" in low:
+                return f"Newest Python series ({series}): installs alongside your current Python"
+            return f"Interpreter for Python {series}, the general-purpose scripting language"
+        if low.startswith("npm"):
+            return f"Package manager bundled with Node.js {ver}: installs JavaScript libraries"
+        if low.startswith("node"):
+            return f"JavaScript runtime built on the V8 engine, {series.split('.')[0]}.x line"
+        if ".net sdk" in low:
+            return f"Compilers and command-line tools for building .NET {series} apps"
+        if "asp.net" in low:
+            return f"Runs web apps and services built on ASP.NET Core {series}"
+        if ".net" in low and "desktop" in low:
+            return f"Runs Windows desktop apps (WPF and Windows Forms) built on .NET {series}"
+        if ".net" in low:
+            return f"Runs console apps and background services built on .NET {series}"
+        if t.label == "VC++":
+            year = re.search(r"(20\d\d(?:-20\d\d)?)", name)
+            arch = re.search(r"\((x64|x86|arm64)\)", name, re.I)
+            bits = ", ".join(x for x in (year.group(1) if year else "", arch.group(1) if arch else "") if x)
+            return (f"Microsoft C and C++ runtime libraries ({bits}) that many programs need" if bits
+                    else "Microsoft C and C++ runtime libraries that many programs need")
+        return (r.get("note") or "").split(". ")[0]
+
+    def _pkg_status(self, t, r, us, R, cy, bg, acc, c, busy):
+        """The table's last column for one package: Update / Download (links), Queued, a
+        percentage while it downloads, Installing, a green tick and Updated, or Retry after a
+        failure. Right-aligned at R. Returns True while it is moving."""
+        px, f = self.px, self.f_pkg
+        ph = us.get("phase") if us else None
+        dim = blend(bg, c["text"], 0.55)
+        if ph == "done":
+            tw = f.measure("Updated")
+            self.create_text(R, cy, text="Updated", anchor="e", font=f, fill=c["good"])
+            ox, rr = R - tw - px(11), px(6.5)
+            self.create_oval(ox - rr, cy - rr, ox + rr, cy + rr, fill=c["good"], outline="")
+            k = rr * 0.5
+            self.create_line(ox - k, cy + k * 0.05, ox - k * 0.2, cy + k * 0.75, ox + k * 1.05, cy - k * 0.7,
+                             fill=bg, width=max(1.4, px(1.7)), capstyle="round", joinstyle="round")
+            return False
+        if ph == "queued":
+            self.create_text(R, cy, text="Queued", anchor="e", font=f, fill=dim)
+            return False
+        if ph == "download":
+            frac = us.get("frac")
+            if frac is None:
+                self.create_text(R, cy, text="Starting", anchor="e", font=f, fill=c["text"])
+                return True
+            k = upd_key(t, r)
+            shown = self._shown.get(k, 0.0)
+            shown += (frac - shown) * (0.25 if windows_animations_on() else 1.0)
+            self._shown[k] = shown
+            self.create_text(R, cy, text=f"{int(round(shown * 100))}%", anchor="e", font=f, fill=c["text"])
+            return True
+        if ph == "install":
+            self.create_text(R, cy, text="Installing", anchor="e", font=f, fill=c["text"])
+            return True
+        st = r["status"]
+        if r.get("selectable") and st == "update":
+            label, what = ("Retry" if ph == "failed" else "Update"), ("update", (t, r))
+        elif st in ("update", "eol", "manual") and t.download_url(r):
+            label, what = "Download", ("download", (t, r))
+        else:
+            return False
+        on = not busy or what[0] == "download"
+        hot = self.hover is not None and self.hover[0] == what[0] and self.hover[1][1] is r
+        hv = pill_hover(self, ("pkgst", id(r)), hot and on, self.redraw)
+        ink = acc if on else blend(bg, acc, 0.45)
+        self.create_text(R, cy, text=label, anchor="e", font=self.f_pkgb, fill=blend(ink, c["text"], 0.3 * hv))
+        if on:
+            tw = self.f_pkgb.measure(label)
+            self._hits.append((R - tw - px(6), cy - px(11), R + px(6), cy + px(11), what))
+        return False
+
+    def _group_progress(self, t, rows, ustate):
+        """(done, count, 0..1) for the runtime group's current batch of updates, or None when
+        none of its updates is waiting or running."""
+        batch = [ustate[upd_key(t, r)] for r in rows if upd_key(t, r) in ustate]
+        if not any(u.get("phase") in ("queued", "download", "install") for u in batch):
+            return None
+        fin = sum(1 for u in batch if u.get("phase") in ("done", "failed"))
+        cur = next((u for u in batch if u.get("phase") in ("download", "install")), None)
+        part = 0.0
+        if cur is not None:
+            part = 0.8 * (cur.get("frac") or 0.0) if cur.get("phase") == "download" else 0.85
+        return fin, len(batch), (fin + part) / max(1, len(batch))
 
     def _locked(self):
         """Busy with something other than updates (they can be queued while updates run)."""
@@ -6950,6 +7057,9 @@ class UpdatesSheet(DragScrollbar, tk.Canvas):
         ustate, _uq = upd_state(self.app)
         moving = False                            # an update shows on screen: draw it again soon
         isz = px(32)
+        pkgs = [d for k, d in lines if k == "pkg"]
+        pkg_nw = min(max([self.f_pkgb.measure(self._short(r["name"])) for _t, r in pkgs] or [0]), px(210))
+        pkg_sw = max(self.f_pkg.measure(w) for w in self.PKG_STATES) + px(16)
         y = -self.offset
         if not lines:
             msg = ("Looking for updates..." if tab.checking else
@@ -6979,35 +7089,88 @@ class UpdatesSheet(DragScrollbar, tk.Canvas):
                         self._hits.append((R - tw - px(4), hy - px(12), R + px(4), hy + px(12), ("all", owner)))
             elif kind == "note":
                 self.create_text(L, cy, text=data, anchor="w", font=self.f_sub, fill=dim)
-            elif kind == "more":
+            elif kind == "group":
                 t, rows = data
-                name = self.EXTRA_NAMES.get(t.label, t.label)
-                names = [r["name"] for r in rows[:4]]
-                text = (f"{len(rows)} {name} update{'s' if len(rows) != 1 else ''}, including "
-                        + ", ".join(names[:3]) + (" and more" if len(rows) > 3 else "")) if len(rows) > 1 else \
-                    f"1 {name} update: {names[0]}"
+                hy = y + h - px(15)
+                noun = self.GROUP_NOUNS.get(t.label, f"{t.label} updates")
+                title = f"{len(rows)} {noun[:-1] if len(rows) == 1 else noun}"
                 hot = self.hover is not None and self.hover[0] == "more" and self.hover[1] is t
                 hv = pill_hover(self, ("more", id(t)), hot, self.redraw)
-                tw = min(self.f_head.measure(text), R - L - px(160))
-                self.create_text(L, cy, text=fit_text(text, self.f_head, R - L - px(160)), anchor="w",
-                                 font=self.f_head, fill=blend(faint, c["text"], hv))
-                ax, s = L + tw + px(16), px(5)
-                if t.label in self.open:
-                    self.create_line(ax - s, cy - s * 0.4, ax, cy + s * 0.6, ax + s, cy - s * 0.4, fill=faint,
-                                     width=max(1.4, px(1.6)), capstyle="round", joinstyle="round")
+                self.create_text(L, hy, text=title, anchor="w", font=self.f_head,
+                                 fill=blend(faint, c["text"], hv))
+                ax, s = L + self.f_head.measure(title) + px(13), px(3.6)
+                wd = max(1.4, px(1.6))
+                if t.label in self.closed:
+                    self.create_line(ax - s * 0.5, hy - s, ax + s * 0.5, hy, ax - s * 0.5, hy + s, fill=faint,
+                                     width=wd, capstyle="round", joinstyle="round")
                 else:
-                    self.create_line(ax - s * 0.5, cy - s, ax + s * 0.5, cy, ax - s * 0.5, cy + s, fill=faint,
-                                     width=max(1.4, px(1.6)), capstyle="round", joinstyle="round")
-                self._hits.append((L, y + px(6), ax + px(10), y + h - px(6), ("more", t)))
-                if t._selectable():
-                    hot2 = self.hover is not None and self.hover[0] == "all" and self.hover[1] is t
-                    hv2 = pill_hover(self, ("all", id(t)), hot2, self.redraw)
-                    ink = acc if not busy else blend(bg, acc, 0.45)
-                    self.create_text(R, cy, text="Update All", anchor="e", font=self.f_btn,
-                                     fill=blend(ink, c["text"], 0.25 * hv2))
-                    if not busy:
-                        uw = self.f_btn.measure("Update All")
-                        self._hits.append((R - uw - px(4), cy - px(12), R + px(4), cy + px(12), ("all", t)))
+                    self.create_line(ax - s, hy - s * 0.5, ax, hy + s * 0.5, ax + s, hy - s * 0.5, fill=faint,
+                                     width=wd, capstyle="round", joinstyle="round")
+                self._hits.append((L - px(4), hy - px(13), ax + px(10), hy + px(13), ("more", t)))
+                prog = self._group_progress(t, rows, ustate)
+                if prog is not None:                  # 'Updating 2/6' and a thin bar that fills
+                    fin, n, target = prog
+                    gk = ("group", t.label)
+                    shown = self._shown.get(gk, 0.0)
+                    shown += (target - shown) * (0.18 if windows_animations_on() else 1.0)
+                    self._shown[gk] = shown
+                    moving = moving or abs(target - shown) > 0.002
+                    bw, bh = px(64), max(4, px(6))
+                    bx0 = R - bw
+                    round_rect(self, bx0, hy - bh / 2, R, hy + bh / 2, bh / 2,
+                               fill=blend(bg, c["text"], 0.12), outline="")
+                    round_rect(self, bx0, hy - bh / 2, bx0 + max(bh, bw * shown), hy + bh / 2, bh / 2,
+                               fill=acc, outline="")
+                    self.create_text(bx0 - px(12), hy, text=f"Updating {min(n, fin + 1)}/{n}", anchor="e",
+                                     font=self.f_sub, fill=dim)
+                else:
+                    self._shown.pop(("group", t.label), None)
+                    if t._selectable():
+                        hot2 = self.hover is not None and self.hover[0] == "all" and self.hover[1] is t
+                        hv2 = pill_hover(self, ("all", id(t)), hot2, self.redraw)
+                        ink = acc if not busy else blend(bg, acc, 0.45)
+                        self.create_text(R, hy, text="Update All", anchor="e", font=self.f_btn,
+                                         fill=blend(ink, c["text"], 0.25 * hv2))
+                        if not busy:
+                            uw = self.f_btn.measure("Update All")
+                            self._hits.append((R - uw - px(4), hy - px(12), R + px(4), hy + px(12), ("all", t)))
+            elif kind == "pkg":
+                t, r = data
+                us = ustate.get(upd_key(t, r))
+                hot = (self.hover is not None and self.hover[0] in ("row", "update", "download")
+                       and self.hover[1][1] is r)
+                hv = pill_hover(self, ("pkgrow", id(r)), hot, self.redraw)
+                if hv > 0.01:
+                    round_rect(self, L - px(10), y + px(1), R + px(10), y + h - px(1), px(8),
+                               fill=blend(bg, c["text"], 0.05 * hv), outline="")
+                self._hits.insert(0, (L, y, R, y + h, ("row", (t, r))))
+                moving = self._pkg_status(t, r, us, R, cy, bg, acc, c, busy) or moving
+                # versions, right-aligned before the status column: what it has -> the new one
+                vx = R - pkg_sw - px(22)
+                have, new = r.get("installed") or "", r.get("latest") or ""
+                ink, soft = blend(bg, c["text"], 0.86), blend(bg, c["text"], 0.45)
+                if r["status"] in ("update", "eol", "manual") and new and new not in ("-", have):
+                    self.create_text(vx, cy, text=new, anchor="e", font=self.f_pkg, fill=ink)
+                    x = vx - self.f_pkg.measure(new) - px(9)
+                    self.create_text(x, cy, text="→", anchor="e", font=self.f_pkg, fill=soft)
+                    x -= self.f_pkg.measure("→") + px(9)
+                    self.create_text(x, cy, text=have, anchor="e", font=self.f_pkg, fill=ink)
+                    vleft = x - self.f_pkg.measure(have)
+                else:
+                    self.create_text(vx, cy, text=have or "-", anchor="e", font=self.f_pkg, fill=ink)
+                    vleft = vx - self.f_pkg.measure(have or "-")
+                self.create_text(L, cy, text=fit_text(self._short(r["name"]), self.f_pkgb, pkg_nw), anchor="w",
+                                 font=self.f_pkgb, fill=c["text"])
+                dx = L + pkg_nw + px(26)
+                if us and us.get("phase") == "failed":
+                    desc, dcol = "Failed: " + (us.get("why") or "see Activity History"), c["bad"]
+                else:
+                    desc, dcol = self._pkg_desc(t, r), blend(bg, c["text"], 0.78)
+                    if r["status"] == "eol":
+                        desc += "  ·  out of support"
+                if vleft - dx > px(40):
+                    self.create_text(dx, cy, text=fit_text(desc, self.f_pkg, vleft - dx - px(18)), anchor="w",
+                                     font=self.f_pkg, fill=dcol)
             else:
                 t, r = data
                 self._icon(t, r, L, cy, isz, bg)
@@ -8042,7 +8205,7 @@ class StartupSummary(tk.Canvas):
     def _kick(self):
         if self._job is None:
             self._last = time.perf_counter()
-            self._job = self.after(16, self._tick)
+            self._job = self.after(next_frame(), self._tick)
 
     def _tick(self):
         """About 30 frames a second while the page shows (the shine keeps moving); slow
@@ -8309,7 +8472,7 @@ class StartupList(DragScrollbar, tk.Canvas):
     def _sw_kick(self):
         if self._sw_job is None:
             self._sw_last = time.perf_counter()
-            self._sw_job = self.after(16, self._sw_tick)
+            self._sw_job = self.after(next_frame(), self._sw_tick)
 
     def _sw_tick(self):
         self._sw_job = None
@@ -8320,7 +8483,7 @@ class StartupList(DragScrollbar, tk.Canvas):
             moving = sp.step(dt) or moving
         self.redraw()
         if moving:
-            self._sw_job = self.after(16, self._sw_tick)
+            self._sw_job = self.after(next_frame(), self._sw_tick)
 
     def _content_h(self):
         return self.total_h
@@ -8833,7 +8996,7 @@ class StartupToast(tk.Canvas):
         self._job = None
         self.redraw()
         if windows_animations_on() and time.perf_counter() - self.t0 < 4.0:
-            self._job = self.after(16, self._tick)
+            self._job = self.after(next_frame(), self._tick)
 
     @aa_drawn
     def redraw(self):
@@ -8946,7 +9109,7 @@ class StartupSheet(DragScrollbar, tk.Canvas):
         start = self._pos(e)[0] if e else (0.0 if want else 1.0)
         self._anim[iid] = (time.perf_counter(), start, 1.0 if want else 0.0)
         if self._job is None:
-            self._job = self.after(16, self._tick)
+            self._job = self.after(next_frame(), self._tick)
 
     def _tick(self):
         self._job = None
@@ -8954,7 +9117,7 @@ class StartupSheet(DragScrollbar, tk.Canvas):
         self._anim = {k: v for k, v in self._anim.items() if now - v[0] < self.SWITCH_S}
         self.redraw()
         if self._anim:
-            self._job = self.after(16, self._tick)
+            self._job = self.after(next_frame(), self._tick)
 
     def _pos(self, e):
         """(knob place, colour, stretch): springing across while it flips (switch_spring)."""
@@ -12083,7 +12246,7 @@ class CleanSheet(DragScrollbar, tk.Canvas):
         self.redraw()
         st = self.__dict__.get("_copied")
         if st and time.perf_counter() - st[0] < 0.3 and windows_animations_on():
-            self.after(16, self._copy_anim)
+            self.after(next_frame(), self._copy_anim)
 
     def _cats(self):
         """The categories with something in them (or that couldn't be read), in order."""
@@ -13411,7 +13574,7 @@ def pill_hover(owner, key, on, redraw):
                     redraw()
             except tk.TclError:
                 pass
-        owner._pill_job = owner.after(16, frame)
+        owner._pill_job = owner.after(next_frame(), frame)
     return v
 
 
@@ -14486,6 +14649,140 @@ def draw_rings(cv, name, size, cx, cy, front, tilt=None, fade=1.0):
         cv.create_image(cx, cy, image=back_ph)
 
 
+class PlanetTip:
+    """The little label with a planet's name that shows by the pointer once it has rested on
+    a planet for a moment, follows it, and fades away when it leaves. Its own small window,
+    so the planet screens draw exactly as before (no extra work in their frames)."""
+
+    DELAY_MS, FADE_S = 380, 0.16
+    win = cv = font = None
+    shown = want = job = None
+    _ratio = 1.0
+
+    @classmethod
+    def point(cls, widget, name, x_root=0, y_root=0):
+        """The pointer is over planet `name` at (x_root, y_root); None: over no planet."""
+        if not name:
+            cls.want = None
+            if cls.job is not None:
+                try:
+                    widget.after_cancel(cls.job)
+                except tk.TclError:
+                    pass
+                cls.job = None
+            cls._hide()
+            return
+        cls.want = (widget, name, x_root, y_root)
+        if cls.shown == name and cls.win is not None:
+            cls._place(widget, x_root, y_root)
+            return
+        if cls.shown is not None:
+            cls._hide()
+        if cls.job is None:
+            cls.job = widget.after(cls.DELAY_MS, cls._show)
+
+    @classmethod
+    def _place(cls, widget, x, y):
+        px = getattr(widget.winfo_toplevel(), "px", lambda v: v)
+        try:
+            cls.win.geometry(f"+{int(x + px(16))}+{int(y + px(22))}")
+        except tk.TclError:
+            cls.win = None
+
+    @classmethod
+    def _show(cls):
+        cls.job = None
+        if cls.want is None:
+            return
+        widget, name, x, y = cls.want
+        try:
+            if not widget.winfo_viewable():
+                return
+            app = widget.winfo_toplevel()
+            px, c = getattr(app, "px", lambda v: v), app.c
+            if cls.win is None or not cls.win.winfo_exists():
+                cls.win = tk.Toplevel(app)
+                cls.win.overrideredirect(True)
+                cls.win.attributes("-topmost", True)
+                cls.cv = tk.Canvas(cls.win, highlightthickness=0, bd=0)
+                cls.cv.pack(fill="both", expand=True)
+                cls.font = tkfont.Font(root=cls.win, family=HEAD, size=10, weight="bold")
+            win, cv = cls.win, cls.cv
+            dark = _luma(c["bg"]) < 0.5
+            fill = blend(c["bg"], "#000000", 0.55) if dark else "#1b1a22"
+            w, h = cls.font.measure(name) + px(30), px(30)
+            cv.delete("all")
+            cv.configure(bg=fill, width=w, height=h)
+            cv.create_text(w / 2, h / 2, text=name, font=cls.font, fill="#f4f4f6")
+            win.attributes("-alpha", 0.0)
+            win.geometry(f"{int(w)}x{int(h)}+{int(x + px(16))}+{int(y + px(22))}")
+            win.deiconify()
+            win.update_idletasks()
+            try:                                          # a pill: the window cut round
+                u, g = ctypes.windll.user32, ctypes.windll.gdi32
+                u.GetParent.restype = ctypes.c_void_p
+                hwnd = u.GetParent(win.winfo_id()) or win.winfo_id()
+                g.CreateRoundRectRgn.restype = ctypes.c_void_p
+                rgn = g.CreateRoundRectRgn(0, 0, int(w) + 1, int(h) + 1, int(h), int(h))
+                u.SetWindowRgn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool]
+                u.SetWindowRgn(ctypes.c_void_p(hwnd), ctypes.c_void_p(rgn), True)
+            except Exception:
+                pass
+            cls.shown = name
+            t0 = time.perf_counter()
+
+            def fade():
+                if cls.win is not win or cls.shown != name:
+                    return
+                k = min(1.0, (time.perf_counter() - t0) / cls.FADE_S) if windows_animations_on() else 1.0
+                try:
+                    win.attributes("-alpha", 0.96 * (1 - (1 - k) ** 3))
+                except tk.TclError:
+                    return
+                if k < 1.0:
+                    win.after(next_frame(), fade)
+            fade()
+
+            def watch():                                  # (the page changed, or the pointer slipped
+                if cls.shown != name or cls.win is not win:   # away without a Leave: let it go)
+                    return
+                try:
+                    under = widget.winfo_containing(*widget.winfo_pointerxy())
+                    gone = not widget.winfo_viewable() or under is not widget
+                except (tk.TclError, KeyError):
+                    gone = True
+                if gone:
+                    cls.want = None
+                    cls._hide()
+                else:
+                    win.after(250, watch)
+            win.after(250, watch)
+        except tk.TclError:
+            cls.win = None
+
+    @classmethod
+    def _hide(cls):
+        cls.shown = None
+        if cls.win is not None:
+            try:
+                cls.win.withdraw()
+            except tk.TclError:
+                cls.win = None
+
+
+def planet_name(key):
+    """A planet's own name ('rust' -> 'Mars'), as the About panel lists them."""
+    return next((n for k, n, _c, _p in ABOUT_PLANETS if k == key), key.title())
+
+
+def planet_bob(px):
+    """How far the planet screens' planet has drifted up or down: one slow swing every 7 s on
+    the same clock for every page, so a planet doesn't jump when the page changes."""
+    if not windows_animations_on():
+        return 0.0
+    return math.sin(time.perf_counter() * 2 * math.pi / 7.0) * px(5)
+
+
 class ScanOrb(tk.Canvas):
     """A page's start screen and scan animation, laid over its results.
       idle:   a big glowing button that breathes, with dots orbiting it, and the scan's
@@ -14636,6 +14933,7 @@ class ScanOrb(tk.Canvas):
         self.kick()
 
     def _on_leave(self, _e):
+        PlanetTip.point(self, None)
         if self.abort_hover:
             self.abort_hover = False
             self._draw()
@@ -14940,7 +15238,8 @@ class ScanOrb(tk.Canvas):
         """Everything besides the planet's turn and bob that the resting screen is drawn from."""
         return (w, h, c["bg"], self.app.theme, self.mode, self.hov, self.hover, self.abort_hover, self.note,
                 self.app.busy, self._can_scan(), self.busy_here(), self.__dict__.get("_lift"),
-                self.__dict__.get("_intro"), getattr(self, "tilt_a", 0.0), self._grab is not None)
+                self.__dict__.get("_intro"), getattr(self, "tilt_a", 0.0), self._grab is not None,
+                self._frame_top())
 
     def _quick_frame(self):
         """At rest, when only the planet has moved (turned, bobbed) since the screen was last
@@ -14953,8 +15252,7 @@ class ScanOrb(tk.Canvas):
         key, cy, spin, shown, pc0 = q
         if key != self._quick_key(self.winfo_width(), self.winfo_height(), c):
             return False
-        t = self.t if windows_animations_on() else 0.0
-        pc = cy + math.sin(t * 2 * math.pi / 7.0) * self.px(5)    # (the bob, as _draw_three)
+        pc = cy + planet_bob(self.px)                             # (the bob, as _draw_three)
         spin.turn = PlanetSpin.START.get(self.PLANET, 0.0) + getattr(self, "turn_a", 0.0)
         spin.tilt = getattr(self, "tilt_a", 0.0)
         spin.dragging = False
@@ -15117,13 +15415,30 @@ class ScanOrb(tk.Canvas):
 
     PLANET_GROW = 1.12                                # every planet screen's planet: a little bigger
 
+    def _frame_top(self):
+        """Where the planet screen's frame starts, in this canvas's coordinates: the same strip
+        of the window on every page (just under where the sub-tab bar sits), so each planet is
+        at the very same place and size whatever the page has above its screen. (Its slide
+        up and down is taken off, so the planet still rides along with the screen.)"""
+        app = self.winfo_toplevel()
+        sb, sub = getattr(app, "section_bar", None), getattr(app, "sub_tabs", None)
+        if sb is None or sub is None:
+            return self._top_pad()
+        try:
+            ref = (sb.winfo_rooty() - app.winfo_rooty() + sb.winfo_height() + self.px(4)
+                   + sub.winfo_reqheight() + self.px(10))
+            oy = self.winfo_rooty() - app.winfo_rooty()
+            if self.winfo_manager() == "place":           # (less the slide while it lifts or drops)
+                oy -= int(float(self.place_info().get("y") or 0))
+            return ref - oy
+        except (tk.TclError, ValueError):
+            return 0
+
     def _layout_three(self, w, h, lift=0.0):
-        px = self.px
-        pad = self._top_pad()
-        if pad:                                       # laid out below the bar's room
-            out = self._layout_three_in(w, h - pad, lift)
-            return (out[0], out[1] + pad, out[2] + pad, out[3] + pad, out[4] + pad, out[5] + pad) + out[6:]
-        return self._layout_three_in(w, h, lift)
+        top = self._frame_top()
+        step = max(1, self.px(8))                         # (a page a pixel or two shorter: the same frame)
+        out = self._layout_three_in(w, (h - top) // step * step, lift)
+        return (out[0], out[1] + top, out[2] + top, out[3] + top, out[4] + top, out[5] + top) + out[6:]
 
     def _layout_three_in(self, w, h, lift=0.0):
         px = self.px
@@ -15188,7 +15503,7 @@ class ScanOrb(tk.Canvas):
                 d = px(sz)
                 self.create_oval(sx - d, sy - d, sx + d, sy + d, fill=blend(bg, "#dfe8ff", min(1.0, k)), outline="")
         # ---- the planet: drifts gently up and down ---------------------------------------
-        bob = math.sin(t * 2 * math.pi / 7.0) * px(5)
+        bob = planet_bob(px)                           # (one clock for every page: no jump on switching)
         pc = cy + bob
         size = int(2 * R / 0.84 * (0.6 if self.PLANET in RINGED else 1)) // 8 * 8   # (8-px steps: few sizes)
         poem_text = self.poem() if self.mode == "idle" else ""
@@ -15640,6 +15955,10 @@ class ScanOrb(tk.Canvas):
         if self._grab is not None:
             return
         grab = self._in_planet(e.x, e.y)
+        if DESIGN_THREE:                       # resting on the planet: its name by the pointer
+            cx, cy, rr = self._circle
+            over = rr > 0 and (e.x - cx) ** 2 + (e.y - cy) ** 2 <= rr * rr
+            PlanetTip.point(self, planet_name(self.PLANET) if over else None, e.x_root, e.y_root)
         self.configure(cursor="hand2" if (on and self._can_scan()) or chip or over_abort or grab else "")
         if over_abort != self.abort_hover:
             self.abort_hover = over_abort
@@ -15650,6 +15969,7 @@ class ScanOrb(tk.Canvas):
         if self._in_abort(e.x, e.y):
             self.request_abort()
             return
+        PlanetTip.point(self, None)
         if self._in_planet(e.x, e.y) and not self._in_orb(e.x, e.y):     # grab the planet
             self._grab, self._flick = (e.x, e.y), []
             self.turn_v = 0.0
@@ -16858,7 +17178,7 @@ class PopMenu:
             pass
         win.focus_force()
         if windows_animations_on():
-            win.after(16, self._stagger)
+            win.after(next_frame(), self._stagger)
 
     def close(self):
         win, self.win = self.win, None
@@ -16925,7 +17245,7 @@ class PopMenu:
         except tk.TclError:
             return
         if time.perf_counter() - self._t0 < len(self.entries) * self.STAGGER_S + self.ROW_IN_S + 0.02:
-            self.win.after(16, self._stagger)
+            self.win.after(next_frame(), self._stagger)
 
     def _draw(self):
         if self.win is None:
@@ -17468,7 +17788,7 @@ class ShutdownView(tk.Canvas):
         self._digit_w = max(self.f_big.measure(d) for d in "0123456789")
         self.bind("<Configure>", lambda _e: self.redraw())
         self.bind("<Motion>", self._motion)
-        self.bind("<Leave>", lambda _e: self._set_hot(None))
+        self.bind("<Leave>", lambda _e: (self._set_hot(None), PlanetTip.point(self, None)))
         self.bind("<Button-1>", self._click)
         self.bind("<MouseWheel>", self._wheel)
         # the dial's animation: its clock, the ring sweeping in / unwinding, the rolling digits
@@ -17509,6 +17829,9 @@ class ShutdownView(tk.Canvas):
 
     def _motion(self, e):
         self._set_hot(self._hit(e.x, e.y))
+        m = self.__dict__.get("_moon_at")               # resting on the Moon: its name by the pointer
+        over = m is not None and (e.x - m[0]) ** 2 + (e.y - m[1]) ** 2 <= m[2] * m[2]
+        PlanetTip.point(self, planet_name("moon") if over else None, e.x_root, e.y_root)
 
     IDLE_S = 5.0                                          # armed and left alone this long: it dims
     DIM_IN_S, DIM_OUT_S = 1.6, 0.35                       # (slowly down, quickly back)
@@ -17772,6 +18095,7 @@ class ShutdownView(tk.Canvas):
         lit = 1.0 - 0.75 * dim                            # (the label and countdown, dimmed)
         r = R * 0.92
         self._moon(p, cx, cy, r, bg, armed, now, anim, fade=1.0, zooming=0.0 < e < 1.0, warm=warm, dim=dim)
+        self._moon_at = (cx, cy, r)
         ty = cy + R + px(26) + px(48) * e
         if armed and e > 0.01:                            # what the countdown is for
             verb = POWER_ACTIONS.get(self.tab.scheduled_action, POWER_ACTIONS["shutdown"])[0]
@@ -17928,6 +18252,7 @@ class ShutdownView(tk.Canvas):
             p.oval(cx - R, dy - R, cx + R, dy + R, fill=disc)
             if DESIGN_THREE:
                 self._moon(p, cx, dy, R - px(27), disc, armed, now, anim)
+                self._moon_at = (cx, dy, R - px(27))
             p.oval(cx - R, dy - R, cx + R, dy + R, outline=blend(disc, glow, 0.85 + 0.15 * beat), width=px(2.5))
             p.oval(cx - R + px(7), dy - R + px(7), cx + R - px(7), dy + R - px(7),
                    outline=blend(disc, glow, 0.22), width=px(1))
@@ -20712,6 +21037,22 @@ class LineCard(DashCard):
                          font=(HEAD, 9, "bold"))
 
 
+_FRAME_T0 = time.perf_counter()
+_FRAME_MS = 1000.0 / 60
+
+
+def next_frame():
+    """Milliseconds until the app's next 60 Hz frame. Every animation waits for the same
+    beat, so a frame that took 9 ms to draw is followed by one 7.7 ms later (not 16 ms
+    after it finished, which made 25 ms frames), and animations running together draw
+    on the same beat."""
+    elapsed = (time.perf_counter() - _FRAME_T0) * 1000.0
+    wait = (elapsed // _FRAME_MS + 1) * _FRAME_MS - elapsed
+    if wait < 4.0:                                   # (just past a beat: the one after)
+        wait += _FRAME_MS
+    return max(1, int(wait))
+
+
 def frame_delay(t0, frame_ms):
     """Milliseconds until the next frame boundary of an animation that started at t0
     (perf_counter). Aiming at a fixed timeline, rather than waiting frame_ms after each
@@ -20726,7 +21067,7 @@ def frame_delay(t0, frame_ms):
 #   next:   self._job = next_pulse(self)         (speed: phase units per second)
 def start_pulse(widget):
     widget._pulse_t0 = widget._pulse_last = time.perf_counter()
-    return widget.after(16, widget._tick)
+    return widget.after(next_frame(), widget._tick)
 
 
 def pulse_step(widget, per_second):
@@ -25231,7 +25572,7 @@ class OrbitMenu(tk.Toplevel):
         self._draw()
         self.after(10, self.focus_force)
         if windows_animations_on():
-            self._stagger_job = self.after(16, self._stagger)
+            self._stagger_job = self.after(next_frame(), self._stagger)
 
     def _items(self):
         app = self.app
@@ -25321,7 +25662,7 @@ class OrbitMenu(tk.Toplevel):
             return
         self._draw()
         if time.perf_counter() - self._t0 < len(self.items) * self.STAGGER_S + self.ROW_IN_S + 0.02:
-            self._stagger_job = self.after(16, self._stagger)
+            self._stagger_job = self.after(next_frame(), self._stagger)
 
     @aa_drawn
     def _draw(self):
@@ -25422,7 +25763,7 @@ class AboutPanel(tk.Canvas):
         self._job = None
         self.redraw()
         if windows_animations_on() and time.perf_counter() - self.t0 < 0.3:
-            self._job = self.after(16, self._tick)
+            self._job = self.after(next_frame(), self._tick)
 
     def close(self):
         if self._job:
@@ -25611,7 +25952,7 @@ class SwitchAnim:
             return
         self.flips[key] = (time.perf_counter(), float(a), float(b))
         if self._job is None:
-            self._job = self.widget.after(16, self._tick)
+            self._job = self.widget.after(next_frame(), self._tick)
 
     def state(self, key, on):
         f = self.flips.get(key)
@@ -25630,7 +25971,7 @@ class SwitchAnim:
         self.flips = {k: f for k, f in self.flips.items() if now - f[0] < SWITCH_BOUNCE_S + 0.05}
         self.redraw()
         if self.flips:
-            self._job = self.widget.after(16, self._tick)
+            self._job = self.widget.after(next_frame(), self._tick)
 
 
 class SettingsPanel(tk.Canvas):
@@ -25675,7 +26016,7 @@ class SettingsPanel(tk.Canvas):
             return
         self.redraw()
         opening = windows_animations_on() and time.perf_counter() - self.t0 < 0.3
-        self._job = self.after(16 if opening else 500, self._tick)
+        self._job = self.after(next_frame() if opening else 500, self._tick)
 
     def close(self):
         if self._job:
@@ -25847,8 +26188,17 @@ class SettingsPanel(tk.Canvas):
             m.tk_popup(e.x_root, e.y_root + self.px(10))
 
     # ---- drawing ---------------------------------------------------------------------------------
-    @aa_drawn
     def redraw(self):
+        """Draw it all; while it opens, the panel is drawn in its final place and then moved
+        down to where it is on the way up, so its anti-aliased pictures stay exactly the same
+        and are shown again rather than painted afresh each frame."""
+        self._slide_px = 0.0
+        self._draw()
+        if self._slide_px:
+            self.move("all", 0, self._slide_px)
+
+    @aa_drawn
+    def _draw(self):
         self.delete("all")
         c = self.app.c
         W, H = self.winfo_width(), self.winfo_height()
@@ -25858,17 +26208,18 @@ class SettingsPanel(tk.Canvas):
         self._hits = []
         dark = _luma(bg) < 0.5
         k = min(1.0, (time.perf_counter() - self.t0) / 0.3) if windows_animations_on() else 1.0
-        e = 1 - (1 - k) ** 3
-        back = blend(bg, "#000000", (0.35 if dark else 0.12) * e)
+        slide = (1 - (1 - k) ** 3) - 1.0           # opening: the panel rises the last px(16) into place
+        back = blend(bg, "#000000", 0.35 if dark else 0.12)
         self.configure(bg=back)
         rows = self.rows()
         rh = px(60)
         pw = min(W - px(40), px(700))
         x0, x1 = (W - pw) / 2, (W + pw) / 2
         ph = px(104) + 8 * rh + px(20)            # (the same size on every tab)
-        y0 = max(px(20), (H - ph) / 2) + (1 - e) * px(16)
+        y0 = max(px(20), (H - ph) / 2)
         y1 = min(H - px(20), y0 + ph)
         panel = blend(bg, c["text"], 0.07) if dark else "#ffffff"
+        self._slide_px = -slide * px(16)           # (drawn in its place, then moved: see redraw)
         round_rect(self, x0, y0, x1, y1, px(26), fill=panel, outline=blend(panel, c["text"], 0.06))
         self._hits.append((x0, y0, x1, y1, ("panel",)))
         ink, dim = c["text"], blend(panel, c["text"], 0.66)
@@ -25878,6 +26229,12 @@ class SettingsPanel(tk.Canvas):
         tray_w = sum(tw) + px(8)
         tx = (x0 + x1) / 2 - tray_w / 2
         tph = px(34)
+        # (the tabs, the close button and each row's control are painted into small pictures of
+        # their own over the panel's: a glide, a hover or a switch repaints only that bit, and
+        # the panel's picture, unchanged, is simply shown again)
+        imgs = self.__dict__.setdefault("_aa_parts", {})
+        tabs_layer = AALayer(self, imgs.setdefault("tabs", AAImage(self)), panel, on_top=True)
+        tabs_layer.__enter__()
         round_rect(self, tx, ty - tph / 2 - px(4), tx + tray_w, ty + tph / 2 + px(4), tph / 2 + px(4),
                    fill=blend(panel, c["text"], 0.06), outline="")
         x = tx + px(4)
@@ -25906,7 +26263,7 @@ class SettingsPanel(tk.Canvas):
                             self.redraw()
                         except tk.TclError:
                             pass
-                    self._pill_job = self.after(16, frame)
+                    self._pill_job = self.after(next_frame(), frame)
             else:
                 self._pill_glide = None
         self._pill_box = hl
@@ -25918,12 +26275,6 @@ class SettingsPanel(tk.Canvas):
         if hl:
             round_rect(self, hl[0], ty - tph / 2, hl[1], ty + tph / 2, tph / 2,
                        fill="#ffffff" if dark else "#1c1b22", outline="")
-        for t, a, b2 in slots:
-            cover = max(0.0, min(b2, hl[1]) - max(a, hl[0])) / max(1.0, b2 - a) if hl else 0.0
-            hv = pill_hover(self, ("tab", t), self.hover == ("tab", t) and t != self.tab, self.redraw)
-            col = blend(blend(dim, ink, hv), "#141414" if dark else "#ffffff", cover)
-            self.create_text((a + b2) / 2, ty, text=t, font=self.f_tab, fill=col)
-            self._hits.append((a, ty - tph / 2, b2, ty + tph / 2, ("tab", t)))
         # the close button
         xc, yc, r = x1 - px(40), ty, px(16)
         hot = pill_hover(self, ("close",), self.hover == ("close",), self.redraw)
@@ -25932,7 +26283,14 @@ class SettingsPanel(tk.Canvas):
         for sgn in (-1, 1):
             self.create_line(xc - q, yc - q * sgn, xc + q, yc + q * sgn, fill=ink, width=max(1.5, px(1.8)),
                              capstyle="round")
+        tabs_layer.__exit__(None, None, None)
         self._hits.append((xc - r, yc - r, xc + r, yc + r, ("close",)))
+        for t, a, b2 in slots:
+            cover = max(0.0, min(b2, hl[1]) - max(a, hl[0])) / max(1.0, b2 - a) if hl else 0.0
+            hv = pill_hover(self, ("tab", t), self.hover == ("tab", t) and t != self.tab, self.redraw)
+            col = blend(blend(dim, ink, hv), "#141414" if dark else "#ffffff", cover)
+            self.create_text((a + b2) / 2, ty, text=t, font=self.f_tab, fill=col)
+            self._hits.append((a, ty - tph / 2, b2, ty + tph / 2, ("tab", t)))
         # the rows
         L, R = x0 + px(46), x1 - px(46)
         y = y0 + px(88)
@@ -25944,8 +26302,11 @@ class SettingsPanel(tk.Canvas):
             if i:
                 self.create_line(L, y, R, y, fill=blend(panel, c["text"], 0.07))
             kind = ctl[0]
-            # the control on the right
+            # the control on the right (its shapes in a small picture of its own; its label after)
             right = R
+            label_at = None
+            ctl_layer = AALayer(self, imgs.setdefault(("row", i), AAImage(self)), panel, on_top=True)
+            ctl_layer.__enter__()
             if kind == "switch":
                 on, fn = ctl[1], ctl[2]
                 sw, sh = px(42), px(24)
@@ -25962,7 +26323,7 @@ class SettingsPanel(tk.Canvas):
                                  self.hover is not None and self.hover[:2] == ("choice", i), self.redraw)
                 round_rect(self, R - bw, cy - bh / 2, R, cy + bh / 2, px(10),
                            fill=blend(panel, c["text"], 0.07 + 0.04 * hot), outline="")
-                self.create_text(R - bw + px(16), cy, text=label, anchor="w", font=self.f_ctl, fill=ink)
+                label_at = (R - bw + px(16), cy, label, "w", ink)
                 ax = R - px(20)
                 for sgn in (-1, 1):                             # the up/down chevrons
                     self.create_line(ax - px(4), cy + sgn * px(2), ax, cy + sgn * px(6), ax + px(4), cy + sgn * px(2),
@@ -25976,10 +26337,14 @@ class SettingsPanel(tk.Canvas):
                                  self.hover is not None and self.hover[:2] == ("button", i), self.redraw)
                 round_rect(self, R - bw, cy - bh / 2, R, cy + bh / 2, bh / 2,
                            fill=blend(green_fill, green, 0.12 * hot), outline="")
-                self.create_text(R - bw / 2, cy, text=label, font=self.f_ctl, fill=green)
+                label_at = (R - bw / 2, cy, label, "center", green)
                 right = R - bw - px(16)
                 if fn:
                     self._hits.append((R - bw, cy - bh / 2, R, cy + bh / 2, ("button", i, fn)))
+            ctl_layer.__exit__(None, None, None)
+            if label_at is not None:
+                lx, ly, lt, la, lc = label_at
+                self.create_text(lx, ly, text=lt, anchor=la, font=self.f_ctl, fill=lc)
             self.create_text(L, cy - px(10), text=fit_text(title, self.f_title, right - L), anchor="w",
                              font=self.f_title, fill=ink)
             self.create_text(L, cy + px(12), text=fit_text(sub, self.f_sub, right - L), anchor="w",
@@ -26030,7 +26395,7 @@ class SectionBar(tk.Canvas):
 
     def _kick(self):
         if self._job is None:
-            self._job = self.after(16, self._tick)
+            self._job = self.after(next_frame(), self._tick)
 
     def _tick(self):
         self._job = None
@@ -27161,7 +27526,7 @@ class SubTabs(tk.Canvas):
         if same and prev != on and self._hl and windows_animations_on():
             self._glide = (time.perf_counter(), self._hl)
             if self._job is None:
-                self._job = self.after(16, self._tick)
+                self._job = self.after(next_frame(), self._tick)
         elif not same:
             self._hl = None
         self._draw()
@@ -27170,7 +27535,7 @@ class SubTabs(tk.Canvas):
         self._job = None
         self._draw()
         if self._glide and time.perf_counter() - self._glide[0] < self.GLIDE_S:
-            self._job = self.after(16, self._tick)
+            self._job = self.after(next_frame(), self._tick)
         else:
             self._glide = None
             self._draw()
@@ -28027,7 +28392,7 @@ class AnalyzeView(tk.Canvas):
     def _zoom_step(self):
         self.redraw()
         if self._zoom and time.perf_counter() - self._zoom[0] < self.ZOOM_S:
-            self.after(16, self._zoom_step)
+            self.after(next_frame(), self._zoom_step)
         else:
             self._zoom = None
             self.redraw()
