@@ -14257,12 +14257,16 @@ class PlanetSpin:
             self._shown_at = now                       # (back on screen: a page was just opened)
         self._used = now
         settled = now - getattr(self, "_shown_at", now) > 1.5 or getattr(self, "dragging", False)
-        if settled and self.ahead and (len(self._tables) < min(N, self.TILT_KEEP)
-                                                             or want not in self._tables):
+        # (on a fast screen the surface is redrawn every other frame at most, see below: the
+        # work ahead goes in the frames between, so no frame does both)
+        spare = (getattr(self, "dragging", False) or frame_rate() <= 75
+                 or now - self.__dict__.get("_rendered_at", 0.0) < 0.0155)
+        if settled and spare and self.ahead and (len(self._tables) < min(N, self.TILT_KEEP)
+                                                                     or want not in self._tables):
             # The tips round the one shown are worked out ahead, a slice a frame (even at rest, so
             # the first drag up or down is ready; not in its first moments on screen, so opening
             # a page stays quick); more time while it is held (frames are quick).
-            self._work(0.005 if getattr(self, "dragging", False) else 0.003, want)
+            self._work(0.005 if getattr(self, "dragging", False) else 0.003 if frame_rate() <= 75 else 0.0012, want)
         if want not in self._tables:                        # the nearest ready, on the way there
             want = min(self._tables, key=lambda t: min((t - want) % N, (want - t) % N))
         if want != self._q:
@@ -14276,9 +14280,14 @@ class PlanetSpin:
         if self.backdrop and fade >= 1.0 and not getattr(self, "dragging", False) and self.name not in RINGED:
             bd = self._backdrop_px(self.backdrop)
         opaque = bd is not None
-        if shift == self._shift and fade == self.__dict__.get("_fade_drawn", 1.0) \
-                and opaque == self.__dict__.get("_opaque", False):
+        same = fade == self.__dict__.get("_fade_drawn", 1.0) and opaque == self.__dict__.get("_opaque", False)
+        if shift == self._shift and same:
             return
+        if same and self._shift is not None and not getattr(self, "dragging", False) \
+                and now - self.__dict__.get("_rendered_at", 0.0) < 0.0155:
+            return                  # (its surface at most ~60 times a second: on a faster screen the
+                                    # frames between stay quick, and the rest of the app keeps up)
+        self._rendered_at = now
         self._shift, self._fade_drawn, self._opaque = shift, fade, opaque
         # The map, slid along by shift, as one block of 4-byte pixels; the lookup picks the
         # disc's pixels out of it in C (a block of bytes, not a list of every pixel: a third of
@@ -14770,6 +14779,32 @@ class PlanetTip:
                 cls.win = None
 
 
+def covered_by_panel(widget):
+    """Is the whole window covered by Settings or About just now? (A page under them goes on
+    turning its planet otherwise, unseen, taking frame time from the panel on top.)"""
+    app = widget.winfo_toplevel()
+    return bool(getattr(app, "_settings_panel", None) or getattr(app, "_about", None))
+
+
+def windows_theme():
+    """'dark' or 'light': the mode Windows gives apps (Settings > Personalisation > Colours >
+    Choose your app mode). Light if it can't be read."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+            light, _t = winreg.QueryValueEx(k, "AppsUseLightTheme")
+        return "light" if light else "dark"
+    except (OSError, ImportError):
+        return "light"
+
+
+def appearance_of(settings):
+    """The Appearance setting: 'system' (follow Windows, the default), 'dark' or 'light'."""
+    a = settings.get("appearance", "system")
+    return a if a in ("system", "dark", "light") else "system"
+
+
 def planet_name(key):
     """A planet's own name ('rust' -> 'Mars'), as the About panel lists them."""
     return next((n for k, n, _c, _p in ABOUT_PLANETS if k == key), key.title())
@@ -15048,7 +15083,7 @@ class ScanOrb(tk.Canvas):
 
     def kick(self):
         if self._job is None and not self.HEADLESS:
-            self._job = self.after(self.FRAME_MS, self._tick)
+            self._job = self.after(next_frame(), self._tick)
 
     def _can_scan(self):
         return self.mode == "idle" and self.page_enabled() and not self.app.busy and not self.busy_here()
@@ -15225,14 +15260,17 @@ class ScanOrb(tk.Canvas):
             self.tilt_a = getattr(self, "tilt_a", 0.0) + tv * dt
             tv *= max(0.0, 1.0 - dt * 1.6) if anim else 0.0
             self.tilt_v = tv if abs(tv) > 0.01 else 0.0
-        visible = self.winfo_viewable()
+        shown = self.winfo_viewable()
+        covered = shown and covered_by_panel(self)
+        visible = shown and not covered
         if visible and not self._quick_frame():
             self._draw()
+        idle = 80 if covered else None                    # (covered: back within a blink once it closes)
         if self.mode in ("scan", "finish", "clean") or (anim and abs(self.turn_v) > 0.01) \
                 or getattr(self, "_grab", None) is not None or getattr(self, "tilt_v", 0.0):
-            self._job = self.after(frame_delay(self.t0, self.FRAME_MS) if visible else 200, self._tick)
+            self._job = self.after(frame_delay(self.t0, self.FRAME_MS) if visible else idle or 200, self._tick)
         elif self.mode == "idle" and (anim or self.busy_here()):
-            self._job = self.after(frame_delay(self.t0, self.FRAME_MS) if visible else 500, self._tick)
+            self._job = self.after(frame_delay(self.t0, self.FRAME_MS) if visible else idle or 500, self._tick)
 
     def _quick_key(self, w, h, c):
         """Everything besides the planet's turn and bob that the resting screen is drawn from."""
@@ -17807,12 +17845,13 @@ class ShutdownView(tk.Canvas):
         try:
             if not self.winfo_exists():
                 return
-            on = self.winfo_viewable() and windows_animations_on()
+            covered = covered_by_panel(self)
+            on = self.winfo_viewable() and windows_animations_on() and not covered
         except tk.TclError:
             return
         if on:
             self.redraw()
-        self._job = self.after(frame_delay(self.t0, self.FRAME_MS) if on else 400, self._frame)
+        self._job = self.after(frame_delay(self.t0, self.FRAME_MS) if on else 80 if covered else 400, self._frame)
 
     # ---- pointer -----------------------------------------------------------------
     def _hit(self, x, y):
@@ -21039,24 +21078,77 @@ class LineCard(DashCard):
 
 _FRAME_T0 = time.perf_counter()
 _FRAME_MS = 1000.0 / 60
+FRAME_HZ_MIN, FRAME_HZ_MAX = 60, 165                 # the pace follows the screen, within these
+
+
+def set_frame_rate(hz):
+    """Pace every animation with the screen (hz: its refresh rate). A screen faster than
+    FRAME_HZ_MAX gets every 2nd (or 3rd...) refresh, so frames stay evenly spaced: 240 Hz
+    -> 120 fps, 144 -> 144, 60 -> 60."""
+    global _FRAME_MS
+    hz = int(round(hz)) or 60
+    n = 1
+    while hz / n > FRAME_HZ_MAX:
+        n += 1
+    rate = max(FRAME_HZ_MIN, hz / n)
+    _FRAME_MS = 1000.0 / rate
+    return rate
+
+
+def frame_rate():
+    return int(round(1000.0 / _FRAME_MS))
+
+
+def monitor_refresh_hz(widget):
+    """The refresh rate of the screen widget's window is on (Windows' current display mode),
+    or None if it can't be read. ORBIT_HZ in the environment overrides it (for testing)."""
+    forced = os.environ.get("ORBIT_HZ")
+    if forced and forced.isdigit():
+        return int(forced)
+    try:
+        u = ctypes.windll.user32
+        u.GetParent.restype = ctypes.c_void_p
+        hwnd = u.GetParent(widget.winfo_id()) or widget.winfo_id()
+        u.MonitorFromWindow.restype = ctypes.c_void_p
+        u.MonitorFromWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        mon = u.MonitorFromWindow(ctypes.c_void_p(hwnd), 2)          # (the nearest screen)
+        info = ctypes.create_string_buffer(104)                       # MONITORINFOEXW
+        struct.pack_into("<I", info, 0, 104)
+        u.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        if not u.GetMonitorInfoW(ctypes.c_void_p(mon), info):
+            return None
+        device = info.raw[40:104].decode("utf-16-le").split("\0", 1)[0]
+        dm = ctypes.create_string_buffer(220)                         # DEVMODEW
+        struct.pack_into("<H", dm, 68, 220)                           # dmSize
+        u.EnumDisplaySettingsW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_void_p]
+        if not u.EnumDisplaySettingsW(device, 0xFFFFFFFF, dm):        # ENUM_CURRENT_SETTINGS
+            return None
+        hz = struct.unpack_from("<I", dm, 184)[0]                     # dmDisplayFrequency
+        return hz if hz > 1 else None                                 # (0 or 1: "the default")
+    except Exception:
+        return None
 
 
 def next_frame():
-    """Milliseconds until the app's next 60 Hz frame. Every animation waits for the same
-    beat, so a frame that took 9 ms to draw is followed by one 7.7 ms later (not 16 ms
-    after it finished, which made 25 ms frames), and animations running together draw
-    on the same beat."""
+    """Milliseconds until the app's next frame, at the screen's refresh rate (see
+    set_frame_rate). Every animation waits for the same beat, so a frame that took 9 ms
+    to draw is followed by one 7.7 ms later at 60 Hz (not 16 ms after it finished, which
+    made 25 ms frames), and animations running together draw on the same beat."""
     elapsed = (time.perf_counter() - _FRAME_T0) * 1000.0
     wait = (elapsed // _FRAME_MS + 1) * _FRAME_MS - elapsed
-    if wait < 4.0:                                   # (just past a beat: the one after)
-        wait += _FRAME_MS
-    return max(1, int(wait))
+    if wait < 1.0:                                   # (a hair before a beat: the one after, so two
+        wait += _FRAME_MS                            # frames don't land a millisecond apart)
+    return max(1, math.ceil(wait))                   # (rounded up: a timer that fires a little early
+                                                     # would otherwise miss its beat and wait a whole frame)
 
 
 def frame_delay(t0, frame_ms):
-    """Milliseconds until the next frame boundary of an animation that started at t0
-    (perf_counter). Aiming at a fixed timeline, rather than waiting frame_ms after each
-    frame, keeps the pace near 60 fps even though Windows timers fire in ~15.6 ms steps."""
+    """Milliseconds until an animation's next frame. One aiming at 60 fps or faster
+    (frame_ms <= 17) is paced at the screen's refresh rate on the app's shared beat (see
+    next_frame); a slower one keeps its own fixed timeline from t0, rather than waiting
+    frame_ms after each frame (Windows timers fire in ~15.6 ms steps)."""
+    if frame_ms <= 17:
+        return next_frame()
     elapsed = (time.perf_counter() - t0) * 1000
     return max(1, int((elapsed // frame_ms + 1) * frame_ms - elapsed))
 
@@ -26047,9 +26139,10 @@ class SettingsPanel(tk.Canvas):
             ulabel = {"available": "Update", "downloading": None, "ready": "Restart", "checking": None}.get(ust, "Check now")
             admin = is_admin()
             return [
-                ("Appearance", "Dark or light, for the whole app",
-                 ("choice", app.theme.title(), [(t.title(), lambda t=t: app.set_theme(t), app.theme == t)
-                                                for t in ("dark", "light")])),
+                ("Appearance", "Dark or light, for the whole app, or the same as Windows",
+                 ("choice", {"system": "Match Windows"}.get(appearance_of(s), app.theme.title()),
+                  [(lab, lambda t=t: app.set_theme(t), appearance_of(s) == t)
+                   for t, lab in (("system", "Match Windows"), ("dark", "Dark"), ("light", "Light"))])),
                 ("Start with Windows", "Orbit opens when you sign in, without asking again",
                  ("switch", bool(self.autostart), self._toggle_autostart if self.autostart is not None else None)),
                 ("Minimise to the notification area", "Orbit waits beside the clock instead of the taskbar",
@@ -29763,7 +29856,10 @@ class App(tk.Tk):
         self.intel_info = None  # latest Intel Wi-Fi package info, if fetched
         self.intel_adapters = []  # Intel Wi-Fi adapters found by the last scan
         self.settings = load_settings()
-        self.theme = "light"                     # (Orbit always opens light; the Orbit page stays black)
+        # Orbit opens in Windows' own app mode (dark or light) unless a look was picked in
+        # Settings > Appearance; following Windows, it changes along with it (see _follow_windows)
+        app_mode = appearance_of(self.settings)
+        self.theme = windows_theme() if app_mode == "system" else app_mode
         self.glass_ok = glass_supported()
         self.settings["blur"] = 0                   # (no see-through window any more; an old setting is dropped)
         self.glass_on = False
@@ -29877,6 +29973,12 @@ class App(tk.Tk):
         # Since Windows 10 2004 this only affects this app's own timers.
         self._hires_timer(True)
         self._hires_keep = True
+        # animations run at the screen's refresh rate (60, 120, 144 Hz...), read again when
+        # the window moves to another screen or the display mode changes
+        self._hz_for = None
+        self.after(300, self._follow_refresh)
+        self.after(2000, self._follow_windows)
+        self.bind("<Configure>", lambda e: self._follow_refresh() if e.widget is self else None, add="+")
         self.top_nb = top
         # drawings put off while hidden (aa_drawn) are painted when they show: an inner tab
         # opening, or the window coming back from the taskbar
@@ -31371,6 +31473,21 @@ class App(tk.Tk):
 
     FRAME_MS = 16
 
+    def _follow_refresh(self):
+        """Pace animations at the refresh rate of the screen the window is on (checked at
+        most twice a second while the window moves)."""
+        now = time.perf_counter()
+        if now - self.__dict__.get("_hz_checked", 0.0) < 0.5:
+            if not self.__dict__.get("_hz_pending"):
+                self._hz_pending = True
+                self.after(500, lambda: (setattr(self, "_hz_pending", False), self._follow_refresh()))
+            return
+        self._hz_checked = now
+        hz = monitor_refresh_hz(self)
+        if hz and hz != self._hz_for:
+            self._hz_for = hz
+            set_frame_rate(hz)
+
     def _hires_timer(self, on):
         """1 ms Windows timer precision while an animation runs (the default ~15.6 ms steps
         make Tk's after() frames uneven), restored as soon as it ends."""
@@ -31571,7 +31688,24 @@ class App(tk.Tk):
     def toggle_theme(self):
         self.set_theme("light" if self.theme == "dark" else "dark")
 
+    def _follow_windows(self):
+        """While Appearance is 'Match Windows', switch along with Windows' app mode (checked
+        every two seconds: one small registry read)."""
+        try:
+            if appearance_of(self.settings) == "system":
+                want = windows_theme()
+                if want != self.theme:
+                    self.apply_theme(want)
+                    self.after(1500, self._prewarm_other_theme)
+            self.after(2000, self._follow_windows)
+        except tk.TclError:
+            pass
+
     def set_theme(self, name):
+        """name: 'dark', 'light' or 'system' (match Windows)."""
+        self.settings["appearance"] = name
+        if name == "system":
+            name = windows_theme()
         self.apply_theme(name)
         self.settings["theme"] = name
         save_settings(self.settings)
