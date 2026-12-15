@@ -104,6 +104,10 @@ UPDATE_ASSET_OLD = "DriverUpdater.exe"         # the name releases used before t
 UPDATE_API = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
 UPDATE_PAGE = f"https://github.com/{UPDATE_REPO}/releases"
 UPDATE_DOWNLOAD_PREFIX = f"https://github.com/{UPDATE_REPO}/releases/download/"
+# Downloads are accepted from the repository under either of its names (it was renamed to
+# Orbit once, and GitHub then hands out links with the new name: 1.8.0 refused those).
+UPDATE_DOWNLOAD_PREFIXES = tuple(f"https://github.com/imsogene/{n}/releases/download/"
+                                 for n in ("ProDriverUpdater", "Orbit"))
 
 
 class UpdateError(Exception):
@@ -191,7 +195,7 @@ def download_update(rel, progress, cancelled):
     Returns the file's path. Raises UpdateError."""
     url = rel.get("url") or ""
     ext = ".zip" if is_folder_app() else ".exe"
-    if not url.startswith(UPDATE_DOWNLOAD_PREFIX) or not url.lower().endswith(ext):
+    if not url.startswith(UPDATE_DOWNLOAD_PREFIXES) or not url.lower().endswith(ext):
         raise UpdateError("bad", f"The release has no {UPDATE_ASSET_ZIP if ext == '.zip' else UPDATE_ASSET} "
                                  "to download.")
     folder = os.path.join(tempfile.gettempdir(), "ProDriverUpdater-update")
@@ -220,7 +224,7 @@ def download_update(rel, progress, cancelled):
         if rel.get("size") and done != rel["size"]:
             raise UpdateError("bad", "The download was incomplete. Please try again.")
         if rel.get("sha_url"):
-            if not rel["sha_url"].startswith(UPDATE_DOWNLOAD_PREFIX):
+            if not rel["sha_url"].startswith(UPDATE_DOWNLOAD_PREFIXES):
                 raise UpdateError("bad", "The release's checksum file is in an unexpected place.")
             with urllib.request.urlopen(urllib.request.Request(rel["sha_url"], headers=headers),
                                         timeout=30) as r:
@@ -26134,7 +26138,8 @@ class SettingsPanel(tk.Canvas):
                     "available": f"Version {ver} is ready to download",
                     "downloading": f"Downloading version {ver}…  {int(up.p * 100)}%",
                     "ready": f"Version {ver} is downloaded: restart to finish",
-                    "error": "Couldn't reach GitHub just now. Try again later",
+                    "error": (str(up.err) if up.err is not None and getattr(up.err, "kind", "") != "offline"
+                              else "Couldn't reach GitHub just now. Try again later"),
                     "none": "No releases are published yet"}.get(ust, f"Version {APP_VERSION}")
             ulabel = {"available": "Update", "downloading": None, "ready": "Restart", "checking": None}.get(ust, "Check now")
             admin = is_admin()
