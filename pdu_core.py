@@ -2995,6 +2995,7 @@ def mark_history_undone(t):
 
 
 UNDO_LABELS = {"startup": "Switch it back", "delay": "Put the old start back", "recycle": "Restore from Recycle Bin",
+               "recycle_many": "Restore them from the Recycle Bin",
                "reg": "Restore the registry key", "unskip": "Offer that version again",
                "plan": "Put the old schedule back", "power": "Cancel it", "restore": "Open System Restore",
                "driver": "Roll back the driver"}
@@ -3023,6 +3024,17 @@ def undo_history_worker(h):
         return True, "Done."
     if kind == "recycle":
         return restore_from_recycle(str(u.get("path", "")))
+    if kind == "recycle_many":
+        back, failed = 0, []
+        for pth in u.get("paths") or []:
+            ok, msg = restore_from_recycle(str(pth))
+            if ok:
+                back += 1
+            else:
+                failed.append(f"{os.path.basename(str(pth))}: {msg}")
+        if not back:
+            return False, failed[0] if failed else "Nothing to put back."
+        return True, f"Put back {back} item{'s' if back != 1 else ''}" + (f"; {len(failed)} couldn't be" if failed else "")
     if kind == "reg":
         f = str(u.get("file", ""))
         if not os.path.isfile(f):
@@ -4413,7 +4425,7 @@ def load_settings():
     alerts = saved.get("alerts")
     if isinstance(alerts, dict):
         a = {}
-        for k in ("on", "popup"):
+        for k in ("on", "popup", "tray"):
             if isinstance(alerts.get(k), bool):
                 a[k] = alerts[k]
         for k, lo, hi in (("cpu", 50, 100), ("mem", 50, 100), ("cpu_temp", 60, 110), ("gpu_temp", 60, 110)):
@@ -4425,6 +4437,33 @@ def load_settings():
         data["orb_room"] = {str(k)[:80]: [int(v[0]), int(v[1])] for k, v in list(room.items())[:40]
                             if isinstance(v, (list, tuple)) and len(v) == 2
                             and all(isinstance(n, int) and not isinstance(n, bool) and 0 <= n < 4000 for n in v)}
+    # (each of these was dropped here before, so it was forgotten at every start)
+    if saved.get("appearance") in ("system", "dark", "light"):
+        data["appearance"] = saved["appearance"]
+    for k in ("driver_backup", "autopilot_updates"):
+        if isinstance(saved.get(k), bool):
+            data[k] = saved[k]
+    if saved.get("cleanup_section") in (0, 1):
+        data["cleanup_section"] = saved["cleanup_section"]
+    if isinstance(saved.get("autopilot"), str) and len(saved["autopilot"]) <= 20:
+        data["autopilot"] = saved["autopilot"]
+    set_at = saved.get("shutdown_set_at")
+    if "shutdown_at" in data and isinstance(set_at, (int, float)) and _finite(set_at):
+        data["shutdown_set_at"] = float(set_at)
+    for k in ("junk_drives", "clean_protected", "registry_ignore"):
+        v = saved.get(k)
+        if isinstance(v, list):
+            data[k] = [str(x)[:600] for x in v[:5000] if isinstance(x, str)]
+    ign = saved.get("ignore")                    # {page: {row key: name}}: updates you chose to hide
+    if isinstance(ign, dict):
+        data["ignore"] = {str(pg)[:40]: {str(k)[:300]: v for k, v in list(d.items())[:500]
+                                         if isinstance(k, str) and isinstance(v, (str, bool, int, float))}
+                          for pg, d in list(ign.items())[:20] if isinstance(d, dict)}
+    prof = saved.get("profile")                  # a profile left on: what it changed, to put back
+    if isinstance(prof, dict) and isinstance(prof.get("name"), str) and isinstance(prof.get("prev"), dict):
+        prev = {k: v for k, v in prof["prev"].items()
+                if k in ("plan", "notif", "game", "awake", "icons") and isinstance(v, (str, int, bool))}
+        data["profile"] = {"name": prof["name"][:20], "prev": prev}
     return data
 
 

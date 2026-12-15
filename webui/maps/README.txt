@@ -56,3 +56,14 @@ public domain:
   moon_lroc_cgimoonkit_4k.jpg  (lroc_color_poles_4k.tif, 4096 x 2048 with the poles filled in, saved as
   a quality-95 JPEG; baked at 2048 x 1024 by tools/bake_moon.py, replacing the Solar System Scope
   moon_2k.jpg in the app)
+
+Jupiter's moons and Iapetus (Orbit 2.0's Insights pages and Move): NASA / JPL / USGS, from the JPL
+Solar System Simulator's map pages (https://maps.jpl.nasa.gov/tmaps/jupiter.html and saturn.html),
+Voyager, Galileo and Cassini mosaics in simple cylindrical projection, 1440 x 720, public domain.
+Baked at 1024 x 512 by tools/bake_moons.py (greyscale ones tinted; Io's black unmapped corners filled):
+
+  io_voyager_galileo_jpl.jpg        (jup1vuu2.jpg)  Io        - Crashes
+  europa_voyager_galileo_jpl.jpg    (jup2vuu2.jpg)  Europa    - Boot
+  ganymede_voyager_galileo_jpl.jpg  (jup3vuu2.jpg)  Ganymede  - Privacy
+  callisto_voyager_galileo_jpl.jpg  (jup4vuu2.jpg)  Callisto  - Health
+  iapetus_voyager_cassini_jpl.jpg   (sat8vuu2.jpg)  Iapetus   - Move

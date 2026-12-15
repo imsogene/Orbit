@@ -42,6 +42,7 @@ import datetime
 import threading
 import time
 import subprocess
+import platform
 import webbrowser
 import urllib.request
 import urllib.error
@@ -80,6 +81,25 @@ from pdu_core import (  # noqa: E402
     _powershell, _ps_quote, _shortcut_target,
 )
 import pdu_registry  # noqa: E402
+import pdu_insights  # noqa: E402
+import pdu_core as _core  # noqa: E402
+import pdu_autopilot  # noqa: E402
+import pdu_move  # noqa: E402
+
+_APP = None                     # the running App (for the Undo toast)
+
+
+def add_history(title, detail="", kind="other", undo=None):  # noqa: F811
+    """pdu_core.add_history, and when the change can be undone, the Undo toast offers it."""
+    _core.add_history(title, detail, kind, undo)
+    app = _APP
+    if undo and app is not None and undo.get("type") not in ("restore", "power"):   # (Disarm undoes a schedule)
+        try:
+            h = next((x for x in reversed(load_history()) if x.get("title") == title and not x.get("undone")), None)
+            if h is not None:
+                app.ui(lambda: app.offer_undo(h))
+        except Exception:
+            pass
 
 # --------------------------------------------------------------------------
 # GUI
@@ -2110,6 +2130,10 @@ class GradientButton(tk.Canvas):
     _c = None
     _cache = {}
 
+    def hint_at(self, x, y):
+        h = getattr(self, "_hint", None)
+        return h if h is not None else button_hint(self._text)
+
     def __init__(self, parent, text="", command=None, style="TButton", state="normal",
                  width=None, compact=False, gradient=None, **kw):
         """compact: a smaller pill (30 px tall, 9 pt label). gradient: an index into
@@ -2979,6 +3003,9 @@ class HamburgerButton(tk.Canvas):
 
 class WindowControls(tk.Canvas):
     """Minimise / maximise / close drawn into the page, replacing the removed title bar."""
+
+    def hint_at(self, x, y):
+        return ("Minimise", "Maximise or restore", "Close Orbit")[self._which(x)]
 
     def __init__(self, parent, px, app):
         self.px, self.app = px, app
@@ -9033,6 +9060,99 @@ class StartupToast(tk.Canvas):
         self.create_text(bx + s + px(14), H / 2 + px(12), text=self.sub, anchor="w", font=(FONT, 9), fill=c["muted"])
 
 
+class UndoToast(tk.Canvas):
+    """After a change that can be undone: a pill at the bottom of the window saying what was
+    done, with an Undo button. It rises in, stays 7 seconds (longer while pointed at) and
+    sinks away."""
+
+    STAY = 7.0
+
+    def __init__(self, app):
+        super().__init__(app, highlightthickness=0, bd=0, height=app.px(56))
+        self.app, self.px = app, app.px
+        self.h, self.t0, self._job, self.hot, self.over = None, 0.0, None, False, False
+        self.f_t = tkfont.Font(root=self, family=HEAD, size=10, weight="bold")
+        self.f_b = tkfont.Font(root=self, family=HEAD, size=10, weight="bold")
+        self.bind("<Motion>", self._motion)
+        self.bind("<Enter>", lambda _e: setattr(self, "over", True))
+        self.bind("<Leave>", lambda _e: (setattr(self, "over", False), self._set_hot(False)))
+        self.bind("<Button-1>", self._click)
+
+    def show(self, h):
+        self.h, self.t0 = h, time.perf_counter()
+        px = self.px
+        text = fit_text(h["title"], self.f_t, px(520))
+        self.text = text
+        self._btn_w = self.f_b.measure("Undo") + px(36)
+        self.W = self.f_t.measure(text) + self._btn_w + px(64)
+        self.configure(width=self.W)
+        self.place(relx=0.5, rely=1.0, anchor="s", y=-px(22))
+        tk.Misc.tkraise(self)
+        if self._job is None:
+            self._tick()
+
+    def _alive(self):
+        return time.perf_counter() - self.t0
+
+    def _tick(self):
+        self._job = None
+        if self.over:
+            self.t0 = max(self.t0, time.perf_counter() - self.STAY + 1.5)    # (stays while pointed at)
+        t = self._alive()
+        if t >= self.STAY + 0.25:
+            self.place_forget()
+            return
+        rise = min(1.0, t / 0.22) if windows_animations_on() else 1.0
+        sink = max(0.0, (t - self.STAY) / 0.25) if windows_animations_on() else 0.0
+        k = 1 - (1 - rise) ** 3
+        self.place_configure(y=-self.px(22) + self.px(18) * (1 - k) + self.px(30) * sink)
+        self.redraw()
+        self._job = self.after(next_frame() if (rise < 1 or sink > 0) else 120, self._tick)
+
+    def _btn_box(self):
+        px = self.px
+        H = self.winfo_height()
+        return (self.W - px(10) - self._btn_w, px(10), self.W - px(10), H - px(10))
+
+    def _motion(self, e):
+        b = self._btn_box()
+        self._set_hot(b[0] <= e.x <= b[2] and b[1] <= e.y <= b[3])
+
+    def _set_hot(self, on):
+        if on != self.hot:
+            self.hot = on
+            self.configure(cursor="hand2" if on else "")
+            self.redraw()
+
+    def _click(self, e):
+        b = self._btn_box()
+        if self.h is not None and b[0] <= e.x <= b[2] and b[1] <= e.y <= b[3]:
+            h, self.h = self.h, None
+            self.t0 = time.perf_counter() - self.STAY            # sink away now
+            self.app.run_undo(h)
+
+    @aa_drawn
+    def redraw(self):
+        c = getattr(self.app, "c", None)
+        if not c:
+            return
+        px = self.px
+        self.delete("all")
+        under = c["bg"]
+        self.configure(bg=under)
+        W, H = self.W, self.winfo_height()
+        pill = "#1d1b22" if self.app.theme == "light" else blend(c["surface2"], "#ffffff", 0.06)
+        ink = "#f4f2ef"
+        round_rect(self, px(1), px(1), W - px(1), H - px(1), (H - px(2)) / 2, fill=pill, outline="")
+        draw_insight_glyph(self, "undo", px(30), H / 2, px(20), ink, pill, max(1.2, px(1.8)))
+        self.create_text(px(50), H / 2, text=self.text, anchor="w", font=self.f_t, fill=ink)
+        b = self._btn_box()
+        hv = pill_hover(self, "undo", self.hot, self.redraw)
+        round_rect(self, b[0], b[1], b[2], b[3], (b[3] - b[1]) / 2, fill=blend(pill, "#ffffff", 0.12 + 0.12 * hv),
+                   outline="")
+        self.create_text((b[0] + b[2]) / 2, H / 2, text="Undo", font=self.f_b, fill="#ffffff")
+
+
 STARTUP_ON = "#34b27b"                     # design three's switch, on (the green in the mockup)
 
 
@@ -11178,7 +11298,14 @@ class UpdateInfoDialog:
         self.dim.transient(app)
         self.dim.geometry(f"{aw}x{ah}+{ax}+{ay}")
         self.W = min(px(720), aw - px(60))
-        self.H = px(150) + len(rows) * px(48) + px(150)
+        # each fact's lines (a long one wraps instead of being cut off)
+        m = px(56)
+        labels = [lbl for lbl, _v in rows]
+        vx = m + px(58) + (max(self.f_k.measure(lbl) for lbl in labels) + px(56) if labels else 0)
+        self._vw = max(px(160), self.W - m - px(30) - vx)
+        self._lines = [wrap_lines(str(v), self.f_v, self._vw) if isinstance(v, str) else [v] for _l, v in rows]
+        self._rh = [px(48) + (len(ln) - 1) * px(22) for ln in self._lines]
+        self.H = px(150) + sum(self._rh) + px(150)
         self.x, self.y = ax + (aw - self.W) // 2, ay + (ah - self.H) // 2
         self.card = tk.Toplevel(app)
         self.card.withdraw()
@@ -11361,14 +11488,15 @@ class UpdateInfoDialog:
                            font=self.f_title, fill=c["text"])
             # the facts, in a box a shade lighter than the card
             by0 = px(128)
-            by1 = by0 + px(28) + len(self.rows) * px(48) - px(8)
+            by1 = by0 + px(28) + sum(self._rh) - px(8)
             box = blend(bg, c["text"], 0.05)
             p.rrect(m - px(1), by0 - px(1), W - m + px(1), by1 + px(1), px(10), fill=blend(bg, c["text"], 0.14))
             p.rrect(m, by0, W - m, by1, px(9), fill=box)
             kx = m + px(58)
             vx = kx + max(self.f_k.measure(lbl) for lbl, _v in self.rows) + px(56)
+            y = by0 + px(38) - px(48)
             for i, (lbl, val) in enumerate(self.rows):
-                y = by0 + px(38) + i * px(48)
+                y += self._rh[i - 1] if i else px(48)
                 cv.create_text(kx, y, anchor="w", text=lbl, font=self.f_k, fill=c["text"])
                 if isinstance(val, tuple) and val and val[0] == "dots":
                     _t, n, text = val
@@ -11379,8 +11507,8 @@ class UpdateInfoDialog:
                                fill=c["warn"] if d < n else blend(box, c["text"], 0.18))
                     cv.create_text(vx + 3 * px(17) + px(10), y, anchor="w", text=text, font=self.f_v, fill=c["text"])
                 else:
-                    cv.create_text(vx, y, anchor="w", text=fit_text(str(val), self.f_v, W - m - px(30) - vx),
-                                   font=self.f_v, fill=c["text"])
+                    for j, line in enumerate(self._lines[i]):
+                        cv.create_text(vx, y + j * px(22), anchor="w", text=line, font=self.f_v, fill=c["text"])
             # the buttons, centred along the bottom
             bh, gap = px(54), px(22)
             widths = [self.f_btn.measure(lbl) + px(52) for lbl, _k, _c in self.buttons]
@@ -11391,6 +11519,22 @@ class UpdateInfoDialog:
                                  pill_hover(cv, i, self.hot == i, self._draw))
                 self._hits[i] = (x, yb - bh / 2, x + bw, yb + bh / 2)
                 x += bw + gap
+
+
+def wrap_lines(text, font, width):
+    """text broken into lines no wider than width (in font), at spaces."""
+    out = []
+    for para in text.split("\n"):
+        line = ""
+        for word in para.split(" "):
+            t = (line + " " + word) if line else word
+            if line and font.measure(t) > width:
+                out.append(line)
+                line = word
+            else:
+                line = t
+        out.append(line)
+    return out or [""]
 
 
 def update_importance(installed, latest, status):
@@ -11925,13 +12069,20 @@ def draw_copy_icon(cv, cx, cy, s, col, w):
     cv.create_line(bx, by + r, bx, by + a * 0.62, fill=col, width=w, capstyle="round")
 
 
-def draw_refresh_icon(cv, cx, cy, s, col, w):
-    """A circular arrow (scan again), about s across: an open ring and its arrowhead."""
+def draw_refresh_icon(cv, cx, cy, s, col, w, angle=0.0):
+    """A circular arrow (scan again), about s across: an open ring and its arrowhead, turned
+    `angle` degrees clockwise (see icon_spin)."""
     r = s * 0.4
-    cv.create_arc(cx - r, cy - r, cx + r, cy + r, start=70, extent=290, style="arc", outline=col, width=w)
-    ax, ay = cx + r * math.cos(math.radians(70)), cy - r * math.sin(math.radians(70))
-    cv.create_line(ax - s * 0.2, ay - s * 0.14, ax + s * 0.02, ay, ax - s * 0.1, ay + s * 0.22,
-                   fill=col, width=w, capstyle="round", joinstyle="round")
+    a0 = 70 - angle
+    cv.create_arc(cx - r, cy - r, cx + r, cy + r, start=a0, extent=290, style="arc", outline=col, width=w)
+    t = math.radians(a0)
+    ax, ay = cx + r * math.cos(t), cy - r * math.sin(t)
+    ca, sa = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+
+    def rot(dx, dy):                               # (the head's shape, turned with the ring)
+        return ax + dx * ca - dy * sa, ay + dx * sa + dy * ca
+    p1, p2, p3 = rot(-s * 0.22, -s * 0.14), rot(0, 0), rot(-s * 0.12, s * 0.22)
+    cv.create_line(*p1, *p2, *p3, fill=col, width=w, capstyle="round", joinstyle="round")
 
 
 def draw_tick_part(cv, cx, cy, s, col, w, f):
@@ -12662,14 +12813,17 @@ class CleanSheet(DragScrollbar, tk.Canvas):
         self.create_text(L, px(30), anchor="w", text=head, font=self.f_head, fill=c["text"])
         self.create_text(L, px(60), anchor="w", text=fit_text(sub, self.f_sub, R - L - px(60)), font=self.f_sub,
                          fill=c["muted"])
-        xfill = blend(bg, c["text"], 0.68 if hot else 0.52)
+        xhv = round(pill_hover(self, "sheet_x", hot, self.redraw) * 9) / 9   # (a quarter turn, eased)
+        xfill = blend(bg, c["text"], 0.52 + 0.16 * xhv)
+        xturn = math.radians(90 * xhv)
 
-        def draw_x(c2, pad):
+        def draw_x(c2, pad, turn=xturn):
             q = pad + xr
             c2.create_oval(pad, pad, pad + 2 * xr, pad + 2 * xr, fill=xfill, outline="")
-            for sx in (-1, 1):
-                c2.create_line(q - k, q - k * sx, q + k, q + k * sx, fill=bg, width=max(2, px(2.2)), capstyle="round")
-        xph, xpad = aa_photo(self, ("sheet_x", xr, xfill, bg), 2 * xr, bg, draw_x)
+            for a in (math.pi / 4, -math.pi / 4):
+                dx, dy = k * 1.414 * math.cos(a + turn), k * 1.414 * math.sin(a + turn)
+                c2.create_line(q - dx, q - dy, q + dx, q + dy, fill=bg, width=max(2, px(2.2)), capstyle="round")
+        xph, xpad = aa_photo(self, ("sheet_x", xr, xfill, bg, round(xhv, 2)), 2 * xr, bg, draw_x)
         self.create_image(xc[0] - xr - xpad, xc[1] - xr - xpad, anchor="nw", image=xph)
         # left of the x: the circular arrow (scan again) and the copy icon (the list, copied)
         hx = xc[0] - xr
@@ -12685,18 +12839,20 @@ class CleanSheet(DragScrollbar, tk.Canvas):
                     f = min(1.0, (time.perf_counter() - st[0]) / 0.25) if windows_animations_on() else 1.0
                     f = round((1 - (1 - f) ** 2) * 10) / 10
             S = px(24)
+            spin = (round(icon_spin(self, "hscan", on, bool(getattr(tab, "scanning", False)), self.redraw) / 10) * 10
+                    if ikey == "hscan" else 0)
 
-            def draw_icon(c2, pad, on=on, ink=ink, shape=shape, f=f, S=S):
+            def draw_icon(c2, pad, on=on, ink=ink, shape=shape, f=f, S=S, spin=spin):
                 m = pad + S / 2
                 if on:
                     round_rect(c2, pad, pad, pad + S, pad + S, px(8), fill=blend(bg, c["text"], 0.08), outline="")
                 if shape == "hscan":
-                    draw_refresh_icon(c2, m, m, px(12), ink, max(1.5, px(1.4)))
+                    draw_refresh_icon(c2, m, m, px(12), ink, max(1.5, px(1.4)), angle=spin)
                 elif shape == "tick":
                     draw_tick_part(c2, m, m, px(12), ink, max(1.5, px(1.6)), f)
                 else:
                     draw_copy_icon(c2, m, m, px(12), ink, max(1.5, px(1.3)))
-            iph, ipad = aa_photo(self, ("sheet_icon", shape, on, ink, f, bg, S), S, bg, draw_icon)
+            iph, ipad = aa_photo(self, ("sheet_icon", shape, on, ink, f, bg, S, spin), S, bg, draw_icon)
             self.create_image(icx - S / 2 - ipad, xc[1] - S / 2 - ipad, anchor="nw", image=iph)
             self._hits.append((icx - px(12), xc[1] - px(12), icx + px(12), xc[1] + px(12), (ikey, None)))
             self._icon_at[(ikey, None)] = (icx, xc[1] + px(4))
@@ -13393,8 +13549,9 @@ SCAN_INFO = {
 }
 
 
-def draw_info_icon(cv, kind, cx, cy, s, col):
-    """Small line icon (about s across) for a SCAN_INFO row, on a canvas drawing anti-aliased."""
+def draw_info_icon(cv, kind, cx, cy, s, col, angle=0.0):
+    """Small line icon (about s across) for a SCAN_INFO row, on a canvas drawing anti-aliased.
+    angle: degrees the refresh arrows have turned (see icon_spin)."""
     w, r = max(1.2, s * 0.085), s * 0.42
     line = lambda *pts: cv.create_line(*pts, fill=col, width=w, capstyle="round", joinstyle="round")   # noqa: E731
     if kind == "bolt":
@@ -13427,12 +13584,16 @@ def draw_info_icon(cv, kind, cx, cy, s, col):
         line(cx - r, cy, cx + r, cy)
     elif kind == "refresh":                               # two arrows chasing round a circle
         for st in (20, 200):
-            cv.create_arc(cx - r, cy - r, cx + r, cy + r, start=st, extent=140, style="arc", outline=col, width=w)
-        for ang, d in ((20, 1), (200, 1)):
-            a = math.radians(ang)
+            cv.create_arc(cx - r, cy - r, cx + r, cy + r, start=st - angle, extent=140, style="arc", outline=col,
+                          width=w)
+        for ang in (20, 200):                            # each arrow head, turned with its arc
+            a = math.radians(ang - angle)
             ex, ey = cx + r * math.cos(a), cy - r * math.sin(a)
-            line(ex - r * 0.42, ey - r * 0.05 * d, ex, ey, ex + r * 0.1, ey - r * 0.42) if ang == 20 else \
-                line(ex + r * 0.42, ey + r * 0.05, ex, ey, ex - r * 0.1, ey + r * 0.42)
+            tx, ty = -math.sin(a), -math.cos(a)          # (along the arc, the way it turns)
+            nx, ny = math.cos(a), -math.sin(a)           # (out from the middle)
+            hl = r * 0.42
+            line(ex + (-tx + nx) * hl * 0.72, ey + (-ty + ny) * hl * 0.72, ex, ey,
+                 ex + (-tx - nx) * hl * 0.72, ey + (-ty - ny) * hl * 0.72)
     elif kind == "x":                                       # a cross in a circle (off)
         cv.create_oval(cx - r, cy - r, cx + r, cy + r, outline=col, width=w)
         line(cx - r * 0.38, cy - r * 0.38, cx + r * 0.38, cy + r * 0.38)
@@ -13580,6 +13741,44 @@ def pill_hover(owner, key, on, redraw):
                 pass
         owner._pill_job = owner.after(next_frame(), frame)
     return v
+
+
+def icon_spin(owner, key, hot, busy, redraw):
+    """Degrees a refresh icon has turned: one eased turn each time it is pointed at, and a
+    steady spin while its page is busy checking. Asks for redraw() each frame while it moves."""
+    st = owner.__dict__.setdefault("_icon_spin", {})
+    now = time.perf_counter()
+    if not windows_animations_on():
+        return 0.0
+    ang, t0, was_hot, spin0 = st.get(key, (0.0, 0.0, False, None))
+    if hot and not was_hot and t0 == 0.0 and not busy:
+        t0 = now                                       # a fresh point: one turn
+    if busy and spin0 is None:
+        spin0 = now - (ang / 360.0) * 1.1
+    moving = False
+    if busy:
+        ang = ((now - spin0) / 1.1 * 360.0) % 360.0
+        moving = True
+    else:
+        if spin0 is not None:                         # it stopped checking: finish the turn
+            spin0, t0 = None, now - (ang / 360.0) * 0.55
+        if t0:
+            k = min(1.0, (now - t0) / 0.55)
+            ang = 360.0 * (1 - (1 - k) ** 3)
+            moving = k < 1.0
+            if not moving:
+                ang, t0 = 0.0, 0.0
+    st[key] = (ang, t0, hot, spin0)
+    if moving and not owner.__dict__.get("_spin_job"):
+        def frame():
+            owner._spin_job = None
+            try:
+                if owner.winfo_exists():
+                    redraw()
+            except tk.TclError:
+                pass
+        owner._spin_job = owner.after(next_frame(), frame)
+    return ang
 
 
 def _luma(col):
@@ -14067,7 +14266,11 @@ class PlanetSpin:
                                     "saturn": ((0.95, 0.88, 0.7), 0.25, 1.35),
                                     "venus": ((1.0, 0.86, 0.6), 0.25, 1.35),
                                     "pluto": ((0.86, 0.80, 0.82), 0.25, 1.35),
-                                    "neptune": ((0.55, 0.7, 1.0), 0.25, 1.35)}.get(self.name, ((0, 0, 0), 0.0, 1.35))
+                                    "neptune": ((0.55, 0.7, 1.0), 0.25, 1.35),
+                                    "io": ((1.0, 0.9, 0.55), 0.2, 1.35), "europa": ((0.85, 0.9, 1.0), 0.2, 1.35),
+                                    "ganymede": ((0.8, 0.82, 0.86), 0.18, 1.35),
+                                    "callisto": ((0.8, 0.76, 0.7), 0.15, 1.35),
+                                    "iapetus": ((0.85, 0.82, 0.78), 0.15, 1.35)}.get(self.name, ((0, 0, 0), 0.0, 1.35))
                 idx, shade = [], bytearray()
                 for j in range(S):
                     if j % 3 == 0:
@@ -14662,6 +14865,200 @@ def draw_rings(cv, name, size, cx, cy, front, tilt=None, fade=1.0):
         cv.create_image(cx, cy, image=back_ph)
 
 
+BUTTON_HINTS = (   # a button or link, by how its label starts (lower case): what it does
+    ("scan again", "Run this page's check again from the start (F5)."),
+    ("restart as admin", "Reopen Orbit with administrator rights, so it can read and change everything."),
+    ("startup apps", "Open Startup Apps, to choose what starts when you sign in."),
+    ("install", "Install the ticked items quietly, one after another. Activity History records each one."),
+    ("fix", "Fix the ticked entries. A backup is saved first, and Undo puts everything back."),
+    ("move ", "Send the ticked files to the Recycle Bin. You can restore them, or press Ctrl+Z."),
+    ("delete", "Delete the ticked items for good. They don't go to the Recycle Bin."),
+    ("open a move file", "Open the move file you saved on your old PC, to reinstall its apps here."),
+    ("use its orbit settings", "Use the Orbit settings saved in this move file (theme, alerts, cleaning)."),
+    ("show the file", "Show the move file in File Explorer, ready to copy to your new PC."),
+    ("report", "Open the full report of the last scan."),
+    ("undo last fix", "Put back the registry entries the last fix removed, from its backup."),
+    ("update all", "Install every update shown, one after another."),
+    ("update", "Install the newer version now."),
+    ("download", "Open the publisher's download page in your browser."),
+    ("retry", "Try that again."),
+    ("clean", "Clear the ticked items to free up space."),
+    ("optimize", "Run the ticked maintenance jobs now."),
+    ("uninstall", "Remove the ticked programs, then look for what they left behind."),
+    ("compare", "Compare your version with the one on the maker's page."),
+    ("check now", "Look for a newer version of Orbit on GitHub."),
+    ("check everything", "Run every check at once: drivers, apps, cleanup and more."),
+    ("open", "Open it."),
+    ("arm", "Start the countdown. Nothing happens until it reaches zero, and you can disarm it any time."),
+    ("disarm", "Stop the countdown. Nothing will be shut down."),
+    ("cancel", "Close this without changing anything."),
+    ("close", "Close this."),
+)
+PAGE_HINTS = {   # each page's tab: what it is for
+    "Cleanup": "Free up space: temp files, caches, the Recycle Bin and more.",
+    "Purge": "Find build folders (node_modules, bin, obj) left in old projects.",
+    "Installers": "Find setup files left in Downloads, Desktop and Documents after installing.",
+    "Uninstaller": "Remove programs, then clear what they leave behind.",
+    "Programs": "Newer versions of your apps, Python, Node.js, .NET and Visual C++.",
+    "Startup Apps": "Choose which apps start when you sign in, or delay them.",
+    "Move": "Moving to a new PC: save your apps here, reinstall them there.",
+    "Drivers": "Look for newer drivers for your hardware, with a restore point first.",
+    "Analyze": "See what fills your drives, folder by folder.",
+    "Registry": "Clear registry entries left by removed programs, with a backup first.",
+    "Maintenance": "Rebuild caches, refresh the network, check system files and more.",
+    "Shutdown Scheduler": "Shut down, restart, sleep or hibernate at a time you choose.",
+    "Crashes": "Why your PC crashed: blue screens, restarts, hardware errors and app crashes, explained.",
+    "Boot": "How long your boots take, and exactly what slows them down.",
+    "Privacy": "Which apps used your camera, microphone, location and screen capture, and when.",
+    "Health": "Your drives' wear and temperature, and your battery's capacity.",
+    "Status": "Your PC live: processor, memory, drives, network and programs.",
+}
+TOOL_HINTS = {"refresh": "Check again", "search": "Search this list (Ctrl+F)", "filter": "Show only some of the list"}
+
+
+def button_hint(label):
+    t = (label or "").strip().lower()
+    return next((h for k, h in BUTTON_HINTS if t.startswith(k)), None)
+
+
+class HintTip:
+    """The tooltip every control shares: rest the pointer on a button, tab, link or icon for
+    a moment and a small dark card says what it does. It follows the pointer, wraps long
+    explanations, fades in, and goes when the pointer leaves or clicks. Fed by App._hint_motion,
+    which asks the widget under the pointer (its hint_at(x, y), its _hint, or its label)."""
+
+    DELAY_MS, FADE_S = 520, 0.14
+    win = cv = font = None
+    shown = want = job = None
+
+    @classmethod
+    def point(cls, widget, text, x_root=0, y_root=0):
+        if not text:
+            cls.want = None
+            if cls.job is not None:
+                try:
+                    widget.after_cancel(cls.job)
+                except tk.TclError:
+                    pass
+                cls.job = None
+            cls._hide()
+            return
+        cls.want = (widget, text, x_root, y_root)
+        if cls.shown == text and cls.win is not None:
+            cls._place(widget, x_root, y_root)
+            return
+        if cls.shown is not None:
+            cls._hide()
+        if cls.job is None:
+            cls.job = widget.after(cls.DELAY_MS, cls._show)
+
+    @classmethod
+    def _xy(cls, widget, x, y, w, h):
+        px = getattr(widget.winfo_toplevel(), "px", lambda v: v)
+        sw, sh = widget.winfo_screenwidth(), widget.winfo_screenheight()
+        x, y = x + px(14), y + px(22)
+        if x + w > sw - px(8):
+            x = sw - px(8) - w
+        if y + h > sh - px(8):
+            y = y - h - px(34)
+        return int(x), int(y)
+
+    @classmethod
+    def _place(cls, widget, x, y):
+        try:
+            w, h = cls.win.winfo_width(), cls.win.winfo_height()
+            x, y = cls._xy(widget, x, y, w, h)
+            cls.win.geometry(f"+{x}+{y}")
+        except tk.TclError:
+            cls.win = None
+
+    @classmethod
+    def _hide(cls):
+        cls.shown = None
+        if cls.win is not None:
+            try:
+                cls.win.withdraw()
+            except tk.TclError:
+                cls.win = None
+
+    @classmethod
+    def _show(cls):
+        cls.job = None
+        if cls.want is None:
+            return
+        widget, text, x, y = cls.want
+        try:
+            if not widget.winfo_viewable():
+                return
+            app = widget.winfo_toplevel()
+            px, c = getattr(app, "px", lambda v: v), app.c
+            if cls.win is None or not cls.win.winfo_exists():
+                cls.win = tk.Toplevel(app)
+                cls.win.withdraw()
+                cls.win.overrideredirect(True)
+                cls.win.attributes("-topmost", True)
+                cls.cv = tk.Canvas(cls.win, highlightthickness=0, bd=0)
+                cls.cv.pack(fill="both", expand=True)
+                cls.font = tkfont.Font(root=cls.win, family=FONT, size=10)
+            win, cv = cls.win, cls.cv
+            dark = _luma(c["bg"]) < 0.5
+            fill = blend(c["bg"], "#000000", 0.6) if dark else "#1b1a22"
+            lines = wrap_lines(text, cls.font, px(300))
+            lh = cls.font.metrics("linespace")
+            w = max(cls.font.measure(ln) for ln in lines) + px(24)
+            h = lh * len(lines) + px(16)
+            cv.delete("all")
+            cv.configure(bg=fill, width=w, height=h)
+            for i, ln in enumerate(lines):
+                cv.create_text(px(12), px(8) + i * lh, text=ln, font=cls.font, fill="#f2f2f5", anchor="nw")
+            win.attributes("-alpha", 0.0)
+            gx, gy = cls._xy(widget, x, y, w, h)
+            win.geometry(f"{int(w)}x{int(h)}+{gx}+{gy}")
+            win.deiconify()
+            win.update_idletasks()
+            try:                                          # rounded corners
+                u, g = ctypes.windll.user32, ctypes.windll.gdi32
+                u.GetParent.restype = ctypes.c_void_p
+                hwnd = u.GetParent(win.winfo_id()) or win.winfo_id()
+                g.CreateRoundRectRgn.restype = ctypes.c_void_p
+                rgn = g.CreateRoundRectRgn(0, 0, int(w) + 1, int(h) + 1, px(14), px(14))
+                u.SetWindowRgn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool]
+                u.SetWindowRgn(ctypes.c_void_p(hwnd), ctypes.c_void_p(rgn), True)
+            except Exception:
+                pass
+            cls.shown = text
+            t0 = time.perf_counter()
+
+            def fade():
+                if cls.win is not win or cls.shown != text:
+                    return
+                k = min(1.0, (time.perf_counter() - t0) / cls.FADE_S) if windows_animations_on() else 1.0
+                try:
+                    win.attributes("-alpha", 0.97 * (1 - (1 - k) ** 3))
+                except tk.TclError:
+                    return
+                if k < 1.0:
+                    win.after(next_frame(), fade)
+            fade()
+
+            def watch():
+                if cls.shown != text or cls.win is not win:
+                    return
+                try:
+                    under = widget.winfo_containing(*widget.winfo_pointerxy())
+                    gone = not widget.winfo_viewable() or under is not widget
+                except (tk.TclError, KeyError):
+                    gone = True
+                if gone:
+                    cls.want = None
+                    cls._hide()
+                else:
+                    win.after(250, watch)
+            win.after(250, watch)
+        except tk.TclError:
+            cls.win = None
+
+
 class PlanetTip:
     """The little label with a planet's name that shows by the pointer once it has rested on
     a planet for a moment, follows it, and fades away when it leaves. Its own small window,
@@ -15148,7 +15545,11 @@ class ScanOrb(tk.Canvas):
         if self._stowed is not None or self.HEADLESS or not self._covering():
             return
         got = []
-        for c in self.host.winfo_children():
+        # (in packing order, not creation order: put back in creation order, a page laid out
+        # side by side, like Registry's summary column, came back stacked)
+        kids = list(self.host.pack_slaves()) + [k for k in self.host.winfo_children()
+                                                if k.winfo_manager() != "pack"]
+        for c in kids:
             m = c.winfo_manager() if c is not self else ""
             if m in ("pack", "grid"):
                 info = c.pack_info() if m == "pack" else c.grid_info()
@@ -15985,6 +16386,19 @@ class ScanOrb(tk.Canvas):
     def _in_abort(self, x, y):
         b = self._abort if self.mode == "scan" else None
         return b is not None and b[0] <= x <= b[2] and b[1] <= y <= b[3]
+
+    def hint_at(self, x, y):
+        b = getattr(self, "_cta", None)
+        if b is not None and b[0] <= x <= b[2] and b[1] <= y <= b[3]:
+            if self.mode == "idle":
+                return self.idle_hint() or None
+            if self.mode == "scan":
+                return "Stop the scan (Esc). Nothing is changed by stopping."
+        if self.mode == "idle":
+            for x0, y0, x1, y1, _k in self._hits:
+                if x0 <= x <= x1 and y0 <= y <= y1:
+                    return "Tick or untick this step"
+        return None
 
     def _on_motion(self, e):
         on = self._in_orb(e.x, e.y)
@@ -17890,7 +18304,13 @@ class ShutdownView(tk.Canvas):
             self._input_t = now
             for seq in ("<Motion>", "<Key>", "<MouseWheel>", "<Button>"):
                 self.bind_all(seq, self._woke, add="+")
-        want = 1.0 if armed and settled and now - self._input_t > self.IDLE_S else 0.0
+        if armed and not self.__dict__.get("_was_armed"):
+            self._armed_t = now                          # just armed: the poem comes straight away
+        self._was_armed = armed
+        # (the clicks and pointer moves of arming it don't wake it: only input a moment after the
+        # moon has settled does; after that, 5 s left alone brings it back as before)
+        fresh = now - self.__dict__.get("_armed_t", -1e9) < 60 and self._input_t < self._armed_t + 2.5
+        want = 1.0 if armed and settled and (fresh or now - self._input_t > self.IDLE_S) else 0.0
         last = self.__dict__.get("_dim_t", now)
         self._dim_t = now
         v = self.__dict__.get("_dim_v", 0.0)
@@ -23280,7 +23700,13 @@ class BellButton(tk.Canvas):
 
 
 PAGE_KEYWORDS = {         # extra words the Dashboard's search finds each page by
+    "Crashes": "crash crashes blue screen bsod freeze restart stability whea hardware error why detective",
+    "Boot": "boot startup slow start time seconds faster boot story",
+    "Privacy": "privacy camera webcam microphone mic location screen capture spy who used radar",
+    "Health": "health ssd drive disk wear temperature smart battery hardware lifespan",
+    "Move": "move new pc transfer migrate apps reinstall export import backup computer",
     "Welcome": "start get started begin cards optimization optimize speed boost faster",
+    "Orbit": "orbit overview home health planets solar system black hole summary",
     "Dashboard": "home overview summary",
     "Drivers": "driver windows update hardware wifi wi-fi intel nvidia amd realtek bluetooth audio graphics",
     "Programs": "apps applications software winget update upgrade",
@@ -23424,6 +23850,10 @@ def palette_items(app, q):
          lambda: app.set_theme(other), f"theme {other} dark light appearance mode"),
         ("Open System Restore", "Windows · go back to a restore point", "Drivers",
          lambda: open_system_restore(app), "system restore rollback restore point undo driver"),
+        ("Autopilot report", "What Autopilot did while you were away", "Dashboard",
+         lambda: app.show_autopilot_report(force=True), "autopilot report away weekly automatic maintenance"),
+        ("Undo last change", "Put back the newest change Orbit made", "Dashboard",
+         app.undo_last, "undo revert last change put back restore ctrl z"),
         ("Activity history", "Everything this app changed, with Undo", "Dashboard",
          app.show_history, "history activity log undo changes recent revert"),
         (f"Check for app updates of {APP_NAME}", "Settings · About", "Settings",
@@ -25183,9 +25613,10 @@ class WelcomePage(tk.Canvas):
 DESIGN_THREE = True
 SECTIONS = (    # section, its pages (the page notebook's tab names) in segment order
     ("Clean", ("Cleanup", "Purge", "Installers")),
-    ("Apps", ("Uninstaller", "Programs", "Startup Apps")),
+    ("Apps", ("Uninstaller", "Programs", "Startup Apps", "Move")),
     ("Drivers", ("Drivers",)),
     ("Optimize", ("Analyze", "Registry", "Maintenance", "Shutdown Scheduler")),
+    ("Insights", ("Crashes", "Boot", "Privacy", "Health")),
     ("Status", ("Status",)),
 )
 SECTION_OF = {page: name for name, pages in SECTIONS for page in pages}
@@ -25196,7 +25627,7 @@ SUB_LABELS = {"Uninstaller": "Uninstall", "Programs": "Updates", "Startup Apps":
               "Shutdown Scheduler": "Shutdown"}
 SECTION_TINTS = {   # section (None: Welcome, Settings): (dark, light) page colour
     "Clean": ("#1b2338", "#e8edf7"), "Apps": ("#2a1b1b", "#f6ecea"), "Drivers": ("#112a2c", "#e4f1f1"),
-    "Optimize": ("#3a2618", "#f5ece3"), "Status": ("#2b2619", "#f4efe1"), None: ("#060609", "#060609"),
+    "Optimize": ("#3a2618", "#f5ece3"), "Insights": ("#241c36", "#eee9f6"), "Status": ("#2b2619", "#f4efe1"), None: ("#060609", "#060609"),
 }
 
 
@@ -25287,6 +25718,7 @@ HOLE_PLANETS = (   # Welcome's planets: section, its planet, one line on what it
     ("Apps", "rust", "Uninstall programs, keep them up to date and choose what starts with Windows"),
     ("Drivers", "ice", "Check your hardware's drivers"),
     ("Optimize", "moon", "See what fills your drives, maintenance and the shutdown timer"),
+    ("Insights", "io", "Why it crashed, what slows startup, who used your camera, hardware health"),
     ("Status", "sun", "Your PC live: health, processor, memory, drives and programs"),
 )
 
@@ -25305,6 +25737,7 @@ class BlackHoleWelcome(tk.Canvas):
     # together, so the spacing never changes; this order keeps every pair at least
     # 0.99 orbit units apart (about 1.4 planet widths) all the way round.
     SLOTS = (0, 2, 3, 1, 4)
+    SLOTS6 = (0, 3, 1, 4, 2, 5)    # (six sections: neighbouring rings half or a third of a turn apart)
 
     def __init__(self, app, parent):
         super().__init__(parent, highlightthickness=0, bd=0, takefocus=1)
@@ -25428,10 +25861,15 @@ class BlackHoleWelcome(tk.Canvas):
         C = (W / 2, H * 0.56)
         ca, sa = math.cos(ORBIT_TILT), math.sin(ORBIT_TILT)
         n = len(HOLE_PLANETS)
+        health = self.app.section_health() if hasattr(self.app, "section_health") else {}
+        hv = [health.get(HOLE_PLANETS[i][0], (None, ""))[0] for i in range(n)]
 
         def world(i):
-            a = U * (1.85 + 0.62 * i)
-            ang = self.orbit + 2 * math.pi * self.SLOTS[i] / n
+            a = U * (1.85 + 0.62 * 4 / max(4, n - 1) * i)
+            if hv[i] is not None:
+                a *= 1 + 0.10 * (1 - hv[i])                  # (a neglected area drifts outwards)
+            slots = self.SLOTS if n <= 5 else self.SLOTS6
+            ang = self.orbit + 2 * math.pi * slots[i % len(slots)] / n
             x, y = a * math.cos(ang), a * 0.30 * math.sin(ang)
             return C[0] + x * ca - y * sa, C[1] + x * sa + y * ca, math.sin(ang)
 
@@ -25450,7 +25888,16 @@ class BlackHoleWelcome(tk.Canvas):
                 x, y, depth = world(i)
                 r = pr0 * (0.86 + 0.14 * (depth + 1) / 2)
                 size = 2 * r / 0.84
+                h = hv[i]
+                dimk = 0.0 if h is None else 0.55 * (1 - h)   # (and dims)
                 p.sprite(("planet_" + HOLE_PLANETS[i][1], "art"), x - size / 2, y - size / 2, size)
+                if dimk > 0.02:                              # (a shade over it: cheaper than a grey copy)
+                    p.oval(x - r, y - r, x + r, y + r, fill=bg, alpha=dimk)
+                if h is not None:                            # its health, as a thin ring round it
+                    col = c["good"] if h >= 0.8 else c["warn"] if h >= 0.5 else c["bad"]
+                    rr = r * 1.22
+                    p.arc(x - rr, y - rr, x + rr, y + rr, 90, -360 * max(0.04, h), blend(bg, col, 0.85),
+                          max(1.5, px(2.2)))
                 spots.append((i, x, y, r))
 
             for i in order:
@@ -25501,7 +25948,12 @@ class BlackHoleWelcome(tk.Canvas):
                 self.create_text(x, y + r + px(34) + px(24) * k, text=about,
                                  font=self._font("about", px(13), FONT, False), fill=blend(bg, c["muted"], a),
                                  anchor="n")
-                self.create_text(x, y + r + px(60) + px(24) * k, text="Click to open",
+                hl = health.get(name)
+                if hl:
+                    tone = c["good"] if hl[0] >= 0.8 else c["warn"] if hl[0] >= 0.5 else c["bad"]
+                    self.create_text(x, y + r + px(56) + px(24) * k, text=hl[1],
+                                     font=self._font("hl", px(12), FONT, True), fill=blend(bg, tone, a), anchor="n")
+                self.create_text(x, y + r + px(60 + (22 if hl else 0)) + px(24) * k, text="Click to open",
                                  font=self._font("go", px(11), MONO, True), fill=blend(bg, c["text"], 0.6 * a),
                                  anchor="n")
             else:
@@ -25510,9 +25962,10 @@ class BlackHoleWelcome(tk.Canvas):
         # the greeting at the top, fading while the view closes in
         if k < 0.5:
             a = 1 - 2 * k
-            self.create_text(W / 2, px(46), text="Welcome to Orbit", font=self._font("head", px(26)),
+            self.create_text(W / 2, px(46), text="Your PC's orbit", font=self._font("head", px(26)),
                              fill=blend(bg, c["text"], a))
-            self.create_text(W / 2, px(82), text="Point at a planet to look closer, click it to go there.",
+            self.create_text(W / 2, px(82), text="A planet drifts out and dims when its area needs you. "
+                                                 "Point at one to see why, click to go there.",
                              font=self._font("sub", px(13), FONT, False), fill=blend(bg, c["muted"], a))
 
 
@@ -25575,6 +26028,28 @@ def draw_menu_icon(cv, kind, cx, cy, s, col):
         line(*(arc(12, 12, 9, 180, -135) + [(3, 8)]))
         line((3, 3), (3, 8), (8, 8))
         line((12, 7), (12, 12), (15.5, 14))
+    elif kind == "orbit":                                      # your PC's orbit: a planet and its ring
+        line(*arc(12, 12, 4.5, 0, 360, 32))
+        line(*arc(12, 12, 9.5, 200, 520, 48))
+    elif kind == "game":                                       # gaming: a controller
+        line(*rrect(2.5, 7, 21.5, 18, 5))
+        line((7, 10.5), (7, 14.5))
+        line((5, 12.5), (9, 12.5))
+        line(*arc(15.5, 11.5, 0.9, 0, 360, 12))
+        line(*arc(18, 14, 0.9, 0, 360, 12))
+    elif kind == "focus":                                      # focus: a target
+        line(*arc(12, 12, 9, 0, 360, 40))
+        line(*arc(12, 12, 5, 0, 360, 28))
+        line(*arc(12, 12, 1.2, 0, 360, 12))
+    elif kind == "leaf":                                       # battery saver: a leaf
+        line((5, 19), (8, 16))
+        line((8, 16), (6.5, 10), (10, 5.5), (19.5, 4.5), (18.5, 14), (14, 17.5), (8, 16))
+        line((8, 16), (15, 9))
+    elif kind == "undo":                                       # undo: an arrow curling back
+        line(*(arc(13, 13.5, 7, -90, 90)))
+        line((13, 6.5), (5, 6.5))
+        line((8.5, 3), (5, 6.5), (8.5, 10))
+        line((13, 20.5), (9, 20.5))
     elif kind == "gear":                                       # settings: a gear with rounded teeth
         pts, n = [], 8
         for i in range(n):
@@ -25638,6 +26113,129 @@ def toggle_desktop_icons():
         u.SendMessageW(view, 0x0111, 0x7402, 0)          # WM_COMMAND: Show desktop icons
 
 
+PROFILES = {   # name: (menu label, power plan (POWER_PLANS name or None), game mode, notifications off,
+               #        keep the screen on, hide desktop icons)
+    "gaming": ("Gaming Mode", "Best", True, True, True, False),
+    "focus": ("Focus Mode", None, None, True, True, True),
+    "battery": ("Battery Saver", "Saver", None, None, False, False),
+}
+_NOTIF_KEY = r"Software\Microsoft\Windows\CurrentVersion\PushNotifications"
+_GAME_KEY = r"Software\Microsoft\GameBar"
+
+
+def _reg_dword(path, name, value=None):
+    """Read (value None) or write a DWORD under HKCU. Returns the value read (None if missing)."""
+    try:
+        if value is None:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as k:
+                return int(winreg.QueryValueEx(k, name)[0])
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, name, 0, winreg.REG_DWORD, int(value))
+        return int(value)
+    except (OSError, ValueError):
+        return None
+
+
+def profile_active(app):
+    return (app.settings.get("profile") or {}).get("name")
+
+
+def set_profile(app, name):
+    """Turn a profile on (switching off the one that was on first), or off with name None.
+    What it changed is remembered in the settings, so turning it off puts everything back,
+    even after Orbit was closed in between."""
+    cur = app.settings.get("profile") or {}
+
+    def work():
+        msgs = []
+        prev = cur.get("prev") or {}
+        if cur.get("name"):                                         # put the last one's changes back
+            if prev.get("plan"):
+                run_cmd(["powercfg", "/setactive", prev["plan"]], timeout=10)
+            if prev.get("notif") is not None:
+                _reg_dword(_NOTIF_KEY, "ToastEnabled", prev["notif"])
+            if prev.get("game") is not None:
+                _reg_dword(_GAME_KEY, "AutoGameModeEnabled", prev["game"])
+        if not name:
+            return {}, prev, msgs
+        label, plan, game, quiet, _awake, _icons = PROFILES[name]
+        keep = {}
+        if plan:
+            active, _n, plans = read_power_plans()
+            keep["plan"] = active
+            guid = dict(POWER_PLANS).get(plan, "")
+            if guid in plans:
+                rc, _o, _e = run_cmd(["powercfg", "/setactive", guid], timeout=10)
+                if rc != 0:
+                    msgs.append("Windows didn't switch the power plan.")
+            else:
+                msgs.append(f"This PC has no {'High performance' if plan == 'Best' else 'Power saver'} plan.")
+        if quiet:
+            keep["notif"] = _reg_dword(_NOTIF_KEY, "ToastEnabled")
+            if keep["notif"] is None:
+                keep["notif"] = 1
+            _reg_dword(_NOTIF_KEY, "ToastEnabled", 0)
+        if game:
+            keep["game"] = _reg_dword(_GAME_KEY, "AutoGameModeEnabled")
+            if keep["game"] is None:
+                keep["game"] = 1
+            _reg_dword(_GAME_KEY, "AutoGameModeEnabled", 1)
+        return {"name": name, "prev": keep}, prev, msgs
+
+    def done(out):
+        if isinstance(out, Exception):
+            app.status.set(f"Couldn't switch profiles: {out}")
+            return
+        new, prev, msgs = out
+        # the parts that live in Orbit itself: the screen kept on and the desktop icons
+        was_awake, was_icons = prev.get("awake"), prev.get("icons")
+        if cur.get("name") and was_awake is not None and bool(getattr(app, "_keep_awake", False)) != was_awake:
+            app.toggle_keep_awake()
+        if cur.get("name") and was_icons is not None and desktop_icons_shown() != was_icons:
+            toggle_desktop_icons()
+        if name:
+            _label, _plan, _game, _quiet, awake, hide = PROFILES[name]
+            new["prev"]["awake"] = bool(getattr(app, "_keep_awake", False))
+            new["prev"]["icons"] = desktop_icons_shown()
+            if awake != bool(getattr(app, "_keep_awake", False)):
+                app.toggle_keep_awake()
+            if hide and desktop_icons_shown():
+                toggle_desktop_icons()
+        app.settings["profile"] = new
+        save_settings(app.settings)
+        label = PROFILES[name][0] if name else PROFILES.get(cur.get("name") or "", ("Profile",))[0]
+        text = f"{label} on" if name else f"{label} off: your settings are back"
+        add_history(text, "; ".join(msgs) or ("Power plan, notifications, screen and desktop as the profile sets them"
+                                               if name else "Everything the profile changed was put back"), "other")
+        app.status.set(text + (f" ({msgs[0]})" if msgs else ""))
+        app.log(text)
+
+    def run():
+        try:
+            out = work()
+        except Exception as e:
+            out = e
+        app.ui(lambda: done(out))
+    threading.Thread(target=run, daemon=True).start()
+
+
+MENU_HINTS = {
+    "Your PC's Orbit": "Every section as a planet: one drifts out and dims when its area needs you.",
+    "Keep Screen On": "Stop the screen and PC going to sleep while Orbit is open.",
+    "Clean Screen": "A black screen to wipe your monitor clean. Esc brings Orbit back.",
+    "Hide Desktop Icons": "Hide or show the icons on your desktop.",
+    "Check Everything": "Run every check at once: drivers, apps, cleanup and more.",
+    "Gaming Mode": "High performance power plan, Windows Game Mode on, notifications off, screen kept on. "
+                   "Turn it off to put everything back.",
+    "Focus Mode": "Notifications off, desktop icons hidden, screen kept on. Turn it off to put everything back.",
+    "Battery Saver": "Power saver plan, and the screen may sleep. Turn it off to put everything back.",
+    "Activity History": "Everything Orbit changed, newest first, with Undo.",
+    "Undo Last Change": "Put back the newest change Orbit made (Ctrl+Z).",
+    "Settings": "Appearance, Autopilot, alerts, cleaning and more.",
+    "Check for Updates": "Look for a newer version of Orbit.",
+}
+
+
 class OrbitMenu(tk.Toplevel):
     """The menu that drops from the Orbit logo on a right-click: a few handy switches, the
     checks, Settings, updates and About. A rounded dark panel; any click outside closes it."""
@@ -25658,6 +26256,7 @@ class OrbitMenu(tk.Toplevel):
         self.cv = tk.Canvas(self, width=w, height=h, highlightthickness=0, bd=0)
         self.cv.pack(fill="both", expand=True)
         self.hover, self.rows = None, []
+        self.cv.hint_at = self._hint_at                                      # (HintTip)
         self.cv.bind("<Motion>", self._motion)
         self.cv.bind("<Leave>", lambda _e: self._set_hover(None))
         self.cv.bind("<ButtonRelease-1>", self._click)
@@ -25673,12 +26272,22 @@ class OrbitMenu(tk.Toplevel):
     def _items(self):
         app = self.app
         return [
+            ("orbit", "Your PC's Orbit", lambda: app.open_page_named("Orbit"), None),
+            None,
             ("cup", "Keep Screen On", app.toggle_keep_awake, lambda: getattr(app, "_keep_awake", False)),
             ("wipe", "Clean Screen", app.clean_screen, None),
             ("monitor", "Hide Desktop Icons", toggle_desktop_icons, lambda: not desktop_icons_shown()),
             None,
             ("stetho", "Check Everything", lambda: (app.open_page_named("Dashboard"), app.dashboard.check_all()), None),
+            ("game", "Gaming Mode", lambda: set_profile(app, None if profile_active(app) == "gaming" else "gaming"),
+             lambda: profile_active(app) == "gaming"),
+            ("focus", "Focus Mode", lambda: set_profile(app, None if profile_active(app) == "focus" else "focus"),
+             lambda: profile_active(app) == "focus"),
+            ("leaf", "Battery Saver", lambda: set_profile(app, None if profile_active(app) == "battery" else "battery"),
+             lambda: profile_active(app) == "battery"),
+            None,
             ("history", "Activity History", app.show_history, None),
+            ("undo", "Undo Last Change", app.undo_last, None),
             None,
             ("gear", "Settings", app.show_settings, None),
             ("refresh", "Check for Updates", lambda: (app.show_settings(), app.settings_tab.update_panel.check()), None),
@@ -25718,6 +26327,14 @@ class OrbitMenu(tk.Toplevel):
 
     def _row_at(self, y):
         return next((i for i, y0, y1 in self.rows if y0 <= y <= y1), None)
+
+    def _hint_at(self, x, y):
+        i = self._row_at(y)
+        it = self.items[i] if i is not None and i < len(self.items) else None
+        if not it:
+            return None
+        lbl = it[1]
+        return MENU_HINTS.get(lbl) or (f"Version, planets and credits" if lbl.startswith("About") else None)
 
     def _motion(self, e):
         self._set_hover(self._row_at(e.y))
@@ -25820,6 +26437,9 @@ ABOUT_PLANETS = (   # the About panel: planet (PLANET_ART), its name, its colour
     ("moon", "Moon", "#c7c3bb", "startup"), ("jupiter", "Jupiter", "#d6a06c", "analyze"),
     ("saturn", "Saturn", "#e0c48c", "registry"), ("pluto", "Pluto", "#d2a98f", "purge"),
     ("neptune", "Neptune", "#6f8ff0", "maintenance"),
+    ("io", "Io", "#d9b54e", "crashes"), ("europa", "Europa", "#d8c2b0", "boot"),
+    ("ganymede", "Ganymede", "#a59c90", "privacy"), ("callisto", "Callisto", "#7d6e5e", "health"),
+    ("iapetus", "Iapetus", "#b39b84", "move"),
     ("sun", "Sun", "#e8b54a", "status"),
 )
 ABOUT_TAGLINE = "A small world turning, calm and true;\na quiet keeper watching over you."
@@ -25828,6 +26448,7 @@ ABOUT_CREDITS = ("Planet maps: Solar System Scope (solarsystemscope.com), CC BY 
                  "Pluto: NASA / Johns Hopkins APL / Southwest Research Institute (New Horizons). "
                  "Mercury: NASA / Johns Hopkins APL / Carnegie Institution of Washington (MESSENGER). "
                  "Moon: NASA's Scientific Visualization Studio, CGI Moon Kit (Lunar Reconnaissance Orbiter). "
+                 "Io, Europa, Ganymede, Callisto, Iapetus: NASA / JPL / USGS (Voyager, Galileo, Cassini). "
                  "Black hole: NASA Goddard Space Flight Center / Jeremy Schnittman (recoloured).")
 
 
@@ -26158,6 +26779,17 @@ class SettingsPanel(tk.Canvas):
                  ("choice", CHECK_PLANS[plan][1].capitalize() if plan else "Off",
                   [("Off", lambda: app.dashboard._set_plan(None), not plan)] +
                   [(lab, lambda k=k: app.dashboard._set_plan(k), k == plan) for k, (lab, _s, _a) in CHECK_PLANS.items()])),
+                ("Autopilot", "Looks after the PC while you're away: clears safe junk, checks updates, "
+                              "reads crashes and drive health, then tells you what it did",
+                 ("choice", pdu_autopilot.PLANS[s["autopilot"]][1] if s.get("autopilot") in pdu_autopilot.PLANS
+                  else "Off",
+                  [("Off", lambda: app.set_autopilot(None), not s.get("autopilot"))] +
+                  [(lab, lambda k=k: app.set_autopilot(k), s.get("autopilot") == k)
+                   for k, (lab, _s, _a) in pdu_autopilot.PLANS.items()])),
+                ("Autopilot installs app updates", "Off: it only tells you which apps have updates",
+                 ("switch", bool(s.get("autopilot_updates")),
+                  lambda: (s.__setitem__("autopilot_updates", not s.get("autopilot_updates")), save_settings(s),
+                           self.redraw()))),
                 ("Administrator", "Every tool can make changes" if admin else
                  "Orbit is running without administrator rights: some tools can only scan",
                  ("button", None, None) if admin else ("button", "Restart as admin", self._restart_admin)),
@@ -26514,6 +27146,13 @@ class SectionBar(tk.Canvas):
         self._draw()
         if self._glide or self._fade or any(0 < v < 1 for v in self.hov.values()):
             self._job = self.after(frame_delay(now, 16), self._tick)
+
+    def hint_at(self, x, y):
+        k = self._hit(x, y)
+        if k == "Welcome":
+            return "Orbit menu: your PC's orbit, profiles, undo, history, settings and more"
+        about = {name: text for name, _pl, text in HOLE_PLANETS}
+        return about.get(str(k)) if k else None
 
     def _hit(self, x, y):
         for key, x0, y0, x1, y1 in self.items:
@@ -27654,6 +28293,14 @@ class SubTabs(tk.Canvas):
     def _tool_at(self, x):
         return next((("tool", k) for k, x0, x1 in self.tools if x0 <= x <= x1), None)
 
+    def hint_at(self, x, y):
+        t = self._tool_at(x)
+        if t:
+            k = t[1]
+            return TOOL_HINTS.get(k) or (f"Sort by {k}" if isinstance(k, str) else None)
+        p = next((p for p, x0, x1 in self.items if x0 <= x <= x1), None)
+        return PAGE_HINTS.get(p) if p else None
+
     def _motion(self, e):
         k = next((p for p, x0, x1 in self.items if x0 <= e.x <= x1), None) or self._tool_at(e.x)
         self.configure(cursor="hand2" if k else "")
@@ -27737,8 +28384,11 @@ class SubTabs(tk.Canvas):
         if spec.get("refresh") is not None:
             x0 = tray_r + px(10)
             on = bool(spec["refresh"])
+            busy = bool(getattr(o, "scanning", False) or getattr(o, "checking", False) or getattr(o, "busy", False)
+                        is True)
+            spin = icon_spin(self, "refresh", self.hover == ("tool", "refresh"), busy, self._draw)
             draw_info_icon(self, "refresh", x0 + s / 2 + px(4), cy, s,
-                           ink("refresh") if on else blend(bg, c["text"], 0.3))
+                           ink("refresh") if on else blend(bg, c["text"], 0.3), angle=spin)
             if on:
                 self.tools.append(("refresh", x0, x0 + s + px(8)))
         x = W - px(6)
@@ -27802,6 +28452,8 @@ def draw_fs_glyph(cv, kind, cx, cy, s, col, bg):
         _draw_cube(cv, cx + a * 0.87 + g / 2, base, a, col, bg, w)
     elif kind == "regval":
         _draw_cube(cv, cx, cy, s * 0.40, col, bg, w)
+    elif kind in INSIGHT_GLYPHS:
+        draw_insight_glyph(cv, kind, cx, cy, s, col, bg, w)
     elif kind == "folder":
         x0, x1, y0, y1 = cx - s * 0.48, cx + s * 0.48, cy - s * 0.30, cy + s * 0.34
         cv.create_polygon(x0, y0 - s * 0.08, x0 + s * 0.34, y0 - s * 0.08, x0 + s * 0.42, y0, x1, y0, x1, y1, x0, y1,
@@ -27811,6 +28463,98 @@ def draw_fs_glyph(cv, kind, cx, cy, s, col, bg):
         cv.create_polygon(x0, y0, x1 - f, y0, x1, y0 + f, x1, y1, x0, y1, fill=blend(bg, col, 0.10),
                           outline=col, width=w)
         cv.create_line(x1 - f, y0, x1 - f, y0 + f, x1, y0 + f, fill=col, width=w)
+
+
+INSIGHT_GLYPHS = ("crash", "power", "chip", "app", "hang", "camera", "mic", "pin", "screen", "drive",
+                  "battery", "boot", "driver", "gear", "pulse", "undo", "box")
+
+
+def draw_insight_glyph(cv, kind, cx, cy, s, col, bg, w):
+    """Line icons for the Insights pages' rows (inside an anti-aliased layer)."""
+    r = s * 0.42
+    ln = lambda *p, **k: cv.create_line(*p, fill=col, width=w, capstyle="round", joinstyle="round", **k)  # noqa: E731
+    soft = blend(bg, col, 0.14)
+    if kind == "crash":                                  # a screen with a sad bolt through it
+        cv.create_rectangle(cx - r, cy - r * 0.78, cx + r, cy + r * 0.5, fill=soft, outline=col, width=w)
+        ln(cx - r * 0.35, cy + r * 0.92, cx + r * 0.35, cy + r * 0.92)
+        ln(cx + r * 0.18, cy - r * 0.6, cx - r * 0.22, cy - r * 0.08, cx + r * 0.16, cy - r * 0.08, cx - r * 0.2, cy + r * 0.36)
+    elif kind == "power":
+        cv.create_arc(cx - r * 0.85, cy - r * 0.8, cx + r * 0.85, cy + r * 0.9, start=125, extent=290, style="arc",
+                      outline=col, width=w)
+        ln(cx, cy - r, cx, cy + r * 0.05)
+    elif kind == "chip":
+        h = r * 0.62
+        cv.create_rectangle(cx - h, cy - h, cx + h, cy + h, fill=soft, outline=col, width=w)
+        for k in (-0.32, 0.32):
+            o = k * r * 1.4
+            for a, b, c2, d in ((cx + o, cy - h, cx + o, cy - r), (cx + o, cy + h, cx + o, cy + r),
+                                (cx - h, cy + o, cx - r, cy + o), (cx + h, cy + o, cx + r, cy + o)):
+                ln(a, b, c2, d)
+    elif kind in ("app", "hang"):
+        cv.create_rectangle(cx - r, cy - r * 0.8, cx + r, cy + r * 0.8, fill=soft, outline=col, width=w)
+        ln(cx - r, cy - r * 0.42, cx + r, cy - r * 0.42)
+        if kind == "hang":
+            cv.create_oval(cx - r * 0.3, cy - r * 0.18, cx + r * 0.3, cy + r * 0.42, outline=col, width=w)
+            ln(cx, cy + r * 0.12, cx, cy - r * 0.02)
+        else:
+            ln(cx - r * 0.3, cy - r * 0.1, cx + r * 0.3, cy + r * 0.5)
+            ln(cx + r * 0.3, cy - r * 0.1, cx - r * 0.3, cy + r * 0.5)
+    elif kind == "camera":
+        cv.create_rectangle(cx - r, cy - r * 0.55, cx + r * 0.38, cy + r * 0.55, fill=soft, outline=col, width=w)
+        cv.create_polygon(cx + r * 0.42, cy - r * 0.15, cx + r, cy - r * 0.48, cx + r, cy + r * 0.48,
+                          cx + r * 0.42, cy + r * 0.15, fill=soft, outline=col, width=w)
+    elif kind == "mic":
+        cv.create_oval(cx - r * 0.34, cy - r, cx + r * 0.34, cy + r * 0.25, fill=soft, outline=col, width=w)
+        cv.create_arc(cx - r * 0.62, cy - r * 0.55, cx + r * 0.62, cy + r * 0.5, start=200, extent=140, style="arc",
+                      outline=col, width=w)
+        ln(cx, cy + r * 0.5, cx, cy + r * 0.92)
+        ln(cx - r * 0.3, cy + r * 0.92, cx + r * 0.3, cy + r * 0.92)
+    elif kind == "pin":
+        cv.create_polygon(cx, cy + r, cx - r * 0.62, cy - r * 0.05, cx - r * 0.55, cy - r * 0.6, cx, cy - r,
+                          cx + r * 0.55, cy - r * 0.6, cx + r * 0.62, cy - r * 0.05, smooth=True, fill=soft,
+                          outline=col, width=w)
+        cv.create_oval(cx - r * 0.2, cy - r * 0.5, cx + r * 0.2, cy - r * 0.1, outline=col, width=w)
+    elif kind == "screen":
+        cv.create_rectangle(cx - r, cy - r * 0.72, cx + r, cy + r * 0.48, fill=soft, outline=col, width=w)
+        ln(cx, cy + r * 0.48, cx, cy + r * 0.85)
+        ln(cx - r * 0.4, cy + r * 0.88, cx + r * 0.4, cy + r * 0.88)
+        cv.create_oval(cx - r * 0.18, cy - r * 0.3, cx + r * 0.18, cy + r * 0.06, fill=col, outline="")
+    elif kind == "drive":
+        cv.create_rectangle(cx - r, cy - r * 0.45, cx + r, cy + r * 0.45, fill=soft, outline=col, width=w)
+        cv.create_oval(cx + r * 0.5, cy - r * 0.1, cx + r * 0.7, cy + r * 0.1, fill=col, outline="")
+        ln(cx - r * 0.7, cy, cx + r * 0.2, cy)
+    elif kind == "battery":
+        cv.create_rectangle(cx - r, cy - r * 0.48, cx + r * 0.8, cy + r * 0.48, fill=soft, outline=col, width=w)
+        cv.create_rectangle(cx + r * 0.84, cy - r * 0.2, cx + r, cy + r * 0.2, fill=col, outline="")
+        cv.create_rectangle(cx - r * 0.78, cy - r * 0.26, cx + r * 0.2, cy + r * 0.26, fill=col, outline="")
+    elif kind == "boot":                                  # a rocket-ish arrow up out of a line
+        ln(cx - r, cy + r * 0.8, cx + r, cy + r * 0.8)
+        ln(cx, cy + r * 0.5, cx, cy - r * 0.9)
+        ln(cx - r * 0.5, cy - r * 0.4, cx, cy - r * 0.92, cx + r * 0.5, cy - r * 0.4)
+    elif kind == "driver":
+        cv.create_rectangle(cx - r * 0.8, cy - r * 0.6, cx + r * 0.8, cy + r * 0.6, fill=soft, outline=col, width=w)
+        for k in (-0.4, 0.0, 0.4):
+            ln(cx + k * r, cy + r * 0.6, cx + k * r, cy + r * 0.95)
+        ln(cx - r * 0.4, cy - r * 0.15, cx + r * 0.4, cy - r * 0.15)
+        ln(cx - r * 0.4, cy + r * 0.18, cx + r * 0.1, cy + r * 0.18)
+    elif kind == "gear":
+        cv.create_oval(cx - r * 0.62, cy - r * 0.62, cx + r * 0.62, cy + r * 0.62, fill=soft, outline=col, width=w)
+        cv.create_oval(cx - r * 0.22, cy - r * 0.22, cx + r * 0.22, cy + r * 0.22, outline=col, width=w)
+        for k in range(8):
+            a = k * math.pi / 4
+            ln(cx + math.cos(a) * r * 0.66, cy + math.sin(a) * r * 0.66, cx + math.cos(a) * r, cy + math.sin(a) * r)
+    elif kind == "pulse":
+        ln(cx - r, cy, cx - r * 0.45, cy, cx - r * 0.2, cy - r * 0.75, cx + r * 0.15, cy + r * 0.75,
+           cx + r * 0.4, cy, cx + r, cy)
+    elif kind == "undo":
+        cv.create_arc(cx - r * 0.85, cy - r * 0.7, cx + r * 0.85, cy + r * 0.9, start=-60, extent=240, style="arc",
+                      outline=col, width=w)
+        ln(cx - r * 0.95, cy - r * 0.55, cx - r * 0.78, cy + r * 0.05, cx - r * 0.2, cy - r * 0.05)
+    elif kind == "box":
+        cv.create_polygon(cx, cy - r, cx + r, cy - r * 0.5, cx + r, cy + r * 0.55, cx, cy + r, cx - r, cy + r * 0.55,
+                          cx - r, cy - r * 0.5, fill=soft, outline=col, width=w)
+        ln(cx - r, cy - r * 0.5, cx, cy, cx + r, cy - r * 0.5)
+        ln(cx, cy, cx, cy + r)
 
 
 class ToolList(DragScrollbar, tk.Canvas):
@@ -27837,6 +28581,7 @@ class ToolList(DragScrollbar, tk.Canvas):
         self.f_sub = tkfont.Font(root=self, family=FONT, size=9)
         self.f_right = tkfont.Font(root=self, family=HEAD, size=10, weight="bold")
         self.f_group = tkfont.Font(root=self, family=HEAD, size=9, weight="bold")
+        self.f_cap = tkfont.Font(root=self, family=HEAD, size=8, weight="bold")
         self.f_empty = tkfont.Font(root=self, family=HEAD, size=12, weight="bold")
         self.bind("<Configure>", lambda _e: self.redraw())
         self.bind("<MouseWheel>", self._wheel)
@@ -27852,6 +28597,27 @@ class ToolList(DragScrollbar, tk.Canvas):
         path = (row.get("item") or {}).get("path") if isinstance(row.get("item"), dict) else None
         path = path or row.get("path")
         return path if isinstance(path, str) and re.match(r"^([A-Za-z]:\\|\\\\)", path) else None
+
+    def hint_at(self, x, y):
+        i = self._row_at(y)
+        if i is None or i >= len(self.rows):
+            return None
+        row = self.rows[i]
+        if row.get("kind") == "group":
+            return None
+        if self._file_of(row) and i == self.hover:
+            b = self._rev_box(i)
+            if b[0] <= x <= b[2] and b[1] <= y <= b[3]:
+                return "Show it in File Explorer"
+        if row.get("trash") and i == self.hover:
+            b = self._bin_box(i)
+            if b[0] <= x <= b[2] and b[1] <= y <= b[3]:
+                return "Send it to the Recycle Bin (Ctrl+Z puts it back)"
+        if row.get("tick") is not None and x < self.px(52):
+            return "Untick to leave it out" if row["tick"] else "Tick to include it"
+        if row.get("open"):
+            return row.get("hint") or "Click for details and what to do"
+        return None
 
     def _rev_box(self, i):
         """The folder button's box (left of the bin when the row has one)."""
@@ -27983,13 +28749,23 @@ class ToolList(DragScrollbar, tk.Canvas):
             if y > H:
                 break
             r = self.rows[i]
-            if r.get("kind") == "group":
+            if r.get("kind") == "group":                # small capitals, the count in a soft pill
                 gh = px(self.GROUP_H)
-                self.create_text(px(20), y + gh * 0.62, text=r.get("title", ""), anchor="w", font=self.f_group,
-                                 fill=c["muted"])
+                gy = y + gh * 0.62
+                title = r.get("title", "").upper()
+                self.create_text(px(20), gy, text=title, anchor="w", font=self.f_cap,
+                                 fill=blend(bg, c["muted"], 0.9))
                 if r.get("right"):
-                    self.create_text(W - px(24), y + gh * 0.62, text=r["right"], anchor="e", font=self.f_group,
-                                     fill=c["muted"])
+                    rt = str(r["right"])
+                    if rt.replace(",", "").isdigit():
+                        tw = self.f_cap.measure(rt) + px(14)
+                        x1 = W - px(22)
+                        round_rect(self, x1 - tw, gy - px(10), x1, gy + px(10), px(10),
+                                   fill=blend(bg, c["text"], 0.07), outline="")
+                        self.create_text(x1 - tw / 2, gy, text=rt, font=self.f_cap, fill=c["muted"])
+                    else:
+                        self.create_text(W - px(24), gy, text=rt.upper(), anchor="e", font=self.f_cap,
+                                         fill=blend(bg, c["muted"], 0.9))
                 continue
             rh = px(self.ROW_H)
             cy = y + rh / 2
@@ -28011,11 +28787,12 @@ class ToolList(DragScrollbar, tk.Canvas):
                 x += px(32)
             if r.get("icon"):
                 kind, gs = r["icon"], px(24)
-                col = c["accent"] if kind == "folder" else c["muted"]
+                col = c.get(r.get("tone") or "") or (c["accent"] if kind == "folder" else c["muted"])
                 ph, pad = aa_photo(self, ("fs", kind, gs, col, under), gs, under,
                                    lambda cv, q, kind=kind, gs=gs, col=col, under=under:
                                    draw_fs_glyph(cv, kind, q + gs / 2, q + gs / 2, gs, col, under))
-                self.create_image(x + px(12) - gs / 2 - pad, cy - gs / 2 - pad, image=ph, anchor="nw")
+                lift = round(px(2.5) * hv)                  # (the icon rises a touch under the pointer)
+                self.create_image(x + px(12) - gs / 2 - pad, cy - gs / 2 - pad - lift, image=ph, anchor="nw")
                 x += px(36)
             right_x = W - px(24)
             if r.get("trash") and i == self.hover:
@@ -28053,9 +28830,90 @@ class ToolList(DragScrollbar, tk.Canvas):
                                fill=c["accent"], outline="")
             # (a plain canvas line, outside the anti-aliased layer: a level 1 px line looks the
             # same, and in the layer it made the layer as wide as the list, slowing scrolling)
-            self.create_line(px(20), y + rh - 1, W - px(20), y + rh - 1, fill=blend(bg, c["text"], 0.06),
+            self.create_line(px(20), y + rh - 1, W - px(20), y + rh - 1, fill=blend(bg, c["text"], 0.045),
                              tags="divider")
         self._sb_draw(c, W, H)
+
+
+class IconLink(tk.Canvas):
+    """A text link with a small line icon before it ('Scan again' with turning arrows). The
+    icon turns once when pointed at, and keeps turning while busy() says the page is working;
+    the text brightens on hover."""
+
+    def __init__(self, parent, app, text, icon, command, busy=None, hint=None):
+        self.app, self.px = app, app.px
+        self.text, self.icon, self.command, self.busy = text, icon, command, busy or (lambda: False)
+        self.hint = hint
+        self.f = tkfont.Font(root=parent, family=HEAD, size=10, weight="bold")
+        w = self.f.measure(text) + app.px(30) if text else app.px(34)
+        super().__init__(parent, width=w, height=app.px(34) if not text else app.px(30), highlightthickness=0, bd=0,
+                         cursor="hand2")
+        self.hot = False
+        self.bind("<Enter>", lambda _e: self._set(True))
+        self.bind("<Leave>", lambda _e: self._set(False))
+        self.bind("<Button-1>", lambda _e: self.command())
+        self.bind("<Configure>", lambda _e: self.redraw())
+        self._watch()
+
+    def hint_at(self, x, y):
+        return self.hint or button_hint(self.text)
+
+    def _set(self, on):
+        self.hot = on
+        self.redraw()
+
+    def _watch(self):
+        """While the page is busy the icon spins (its own clock); checks twice a second."""
+        try:
+            if not self.winfo_exists():
+                return
+            if self.busy() and self.winfo_viewable():
+                self.redraw()
+            self.after(500, self._watch)
+        except tk.TclError:
+            pass
+
+    @aa_drawn
+    def redraw(self):
+        c = getattr(self.app, "c", None)
+        if not c:
+            return
+        px = self.px
+        self.delete("all")
+        try:
+            bg = self.master.cget("background") if isinstance(self.master, tk.Widget) and \
+                not isinstance(self.master, ttk.Widget) else c["bg"]
+        except tk.TclError:
+            bg = c["bg"]
+        self.configure(bg=bg)
+        H, W = self.winfo_height(), self.winfo_width()
+        hv = pill_hover(self, "t", self.hot, self.redraw)
+        col = blend(blend(bg, c["text"], 0.66), c["text"], hv)
+        if not self.text:                              # an icon button: a soft square under the pointer
+            if hv > 0.01:
+                round_rect(self, px(3), px(3), W - px(3), H - px(3), px(9), fill=blend(bg, c["text"], 0.09 * hv),
+                           outline="")
+            cx, cy, sz = W / 2, H / 2, px(13)
+            w = max(1.5, px(1.5))
+            if self.icon == "refresh":
+                draw_refresh_icon(self, cx, cy, sz, col, w,
+                                  angle=icon_spin(self, "i", self.hot, bool(self.busy()), self.redraw))
+            elif self.icon == "close":                 # an x that turns a quarter as it lights
+                t = math.radians(90 * hv)
+                k = sz * 0.42
+                for a in (math.pi / 4, -math.pi / 4):
+                    dx, dy = k * math.cos(a + t), k * math.sin(a + t)
+                    self.create_line(cx - dx, cy - dy, cx + dx, cy + dy, fill=col, width=w + 0.3, capstyle="round")
+            elif self.icon in INSIGHT_GLYPHS:              # (others lift and grow a touch as they light)
+                draw_insight_glyph(self, self.icon, cx, cy - px(2) * hv, sz * (1.25 + 0.12 * hv), col, bg, w)
+            elif self.icon in ("file", "folder"):
+                draw_fs_glyph(self, self.icon, cx, cy - px(2) * hv, sz * (1.25 + 0.12 * hv), col, bg)
+            else:
+                draw_info_icon(self, self.icon, cx, cy, sz * 1.2, col)
+            return
+        ang = icon_spin(self, "i", self.hot, bool(self.busy()), self.redraw) if self.icon == "refresh" else 0.0
+        draw_info_icon(self, self.icon, px(10), H / 2, px(16), col, angle=ang)
+        self.create_text(px(24), H / 2, text=self.text, anchor="w", font=self.f, fill=col)
 
 
 class ToolScanOrb(ScanOrb):
@@ -28140,7 +28998,7 @@ class ToolTab(ttk.Frame):
         self.scanning, self.result, self.status_line = False, None, ""
         self.step_results = {}
         self._cancel = threading.Event()
-        bar = ttk.Frame(self, style="App.TFrame")
+        bar = self.bar = ttk.Frame(self, style="App.TFrame")
         bar.pack(fill="x", pady=(0, px(10)))
         text = ttk.Frame(bar, style="App.TFrame")
         text.pack(side="left", fill="x", expand=True)
@@ -28148,13 +29006,16 @@ class ToolTab(ttk.Frame):
         self.head.pack(anchor="w")
         self.sub = ttk.Label(text, text="", style="Muted.TLabel")
         self.sub.pack(anchor="w", pady=(px(2), 0))
+        self.close_btn = IconLink(bar, app, "", "close", self.back_to_planet,
+                                  hint="Close the results and go back to the planet")
+        self.close_btn.pack(side="right")
+        self.again = IconLink(bar, app, "", "refresh", self.start_scan, busy=lambda: self.scanning,
+                              hint="Scan again (F5)")
+        self.again.pack(side="right", padx=(0, px(2)))
         self.btn = GradientButton(bar, text=self.ACTION or "Go", style="Accent.TButton", command=self._act)
-        self.btn.pack(side="right")
+        self.btn.pack(side="right", padx=(0, px(16)))
         self.extra = ttk.Frame(bar, style="App.TFrame")
-        self.extra.pack(side="right", padx=(0, px(14)))
-        again = ttk.Label(bar, text="Scan again", style="Link.TLabel", cursor="hand2")
-        again.pack(side="right", padx=(0, px(16)))
-        again.bind("<Button-1>", lambda _e: self.start_scan())
+        self.extra.pack(side="right", padx=(0, px(10)))
         if self.FLAT:
             self.list = ToolList(self, app, on_tick=self._tick, on_open=self.open_row, on_trash=self.trash_row,
                                  flat=True, on_menu=self.row_menu)
@@ -28247,6 +29108,14 @@ class ToolTab(ttk.Frame):
     def abort_scan(self):
         self._cancel.set()
 
+    def back_to_planet(self):
+        """The results' x: back to the planet screen (its button), the results kept for later."""
+        if self.scanning or self.app.busy:
+            return
+        self.orb.mode, self.orb.final, self.orb.note = "idle", None, ""
+        self.orb.drop()
+        self.orb.kick()
+
     def _aborted(self):
         self.scanning = False
         self.orb.abort()
@@ -28291,6 +29160,8 @@ class ToolTab(ttk.Frame):
     def apply_colors(self, c):
         self.list.redraw()
         self.orb._draw()
+        self.again.redraw()
+        self.close_btn.redraw()
 
     def run_job(self, job, done):
         """Run job() off the UI thread, then done(result or the exception) on it."""
@@ -28706,7 +29577,8 @@ class AnalyzeView(tk.Canvas):
         rx = W - px(6)
         rr = px(9)
         hot = self.hover == ("rescan", None)
-        draw_info_icon(self, "refresh", rx - rr, hy, px(18), c["text"] if hot else blend(bg, c["text"], 0.75))
+        draw_info_icon(self, "refresh", rx - rr, hy, px(18), c["text"] if hot else blend(bg, c["text"], 0.75),
+                       angle=icon_spin(self, "rescan", hot, False, self.redraw))
         self._hits.append((rx - 2 * rr - px(4), hy - px(12), rx + px(2), hy + px(12), ("rescan", None)))
         rx -= 2 * rr + px(18)
         fd = self._font("drive", 10)
@@ -29171,13 +30043,846 @@ class InstallersTab(ToolTab):
             if gone:
                 add_history(f"Moved {len(gone)} installers to the Recycle Bin",
                             f"{fmt_disk(sum(a['size'] for a in gone))}", kind="clean",
-                            undo={"type": "recycle", "path": gone[0]["path"]} if len(gone) == 1 else None)
+                            undo={"type": "recycle", "path": gone[0]["path"]} if len(gone) == 1 else
+                            {"type": "recycle_many", "paths": [a["path"] for a in gone]})
             self.result = [a for a in self.result or [] if a not in gone]
             self.refresh(keep=True)
             if failed:
                 messagebox.showwarning("Installers", f"{plural(len(failed), 'file')} couldn't be moved (in use?).",
                                    parent=self.app)
         self.run_job(job, done)
+
+
+class InsightTab(ToolTab):
+    """An Insights page: reads what Windows already records (pdu_insights) and explains it.
+    Its rows open a details card with the reason and what to do."""
+
+    FLAT = True
+    ACTION = ""
+    MIN_SCAN_S, STEP_TAU = 2.0, 1.6
+    STEP_OF_NOTE = {}                         # a scan's progress note -> the step it finishes
+
+    def scan_with_steps(self, fn):
+        done = []
+
+        def note(line):
+            self.status_line = line
+            k = self.STEP_OF_NOTE.get(line)
+            if k and done:
+                self.step(done[-1], "Read")
+            if k:
+                done.append(k)
+        out = fn(note)
+        if done:
+            self.step(done[-1], "Read")
+        return out
+
+    def action_state(self):
+        return self.ACTION, False
+
+    def refresh(self, keep=False):
+        super().refresh(keep)
+        if not self.ACTION:
+            self.btn.pack_forget()
+
+    def details(self, title, facts, buttons=()):
+        UpdateInfoDialog(self.app, title, facts, list(buttons) + [("Close", "outline", None)])
+
+    def open_row(self, row):
+        pass
+
+
+def _open_uri(uri):
+    try:
+        os.startfile(uri)
+    except OSError:
+        pass
+
+
+class CrashesTab(InsightTab):
+    """Crash Detective: blue screens, unexpected restarts, hardware (WHEA) errors and program
+    crashes from the last 90 days, each explained, with a verdict across all of them."""
+
+    PLANET, HERO, START_LABEL = "io", "Why did my PC crash?", "Investigate"
+    HINT = ("Reads Windows' own records of blue screens, unexpected restarts, hardware errors and program "
+            "crashes, and explains what they point to.")
+    FINISH_HINT = "Here's what the evidence says"
+    STEP_OF_NOTE = {"Reading blue screens and unexpected restarts": "bsod", "Reading hardware errors": "whea",
+                    "Reading app crashes": "apps"}
+    GROUPS = (("pattern", "The verdict"), ("bsod", "Blue screens"), ("restart", "Unexpected restarts"),
+              ("whea", "Hardware errors"), ("app", "Program crashes"), ("hang", "Programs that stopped responding"))
+    ICON = {"pattern": "pulse", "bsod": "crash", "restart": "power", "whea": "chip", "app": "app", "hang": "hang"}
+
+    def __init__(self, app, parent):
+        self.summary = None
+        super().__init__(app, parent)
+
+    def steps(self):
+        return [("bsod", "Blue screens and restarts"), ("whea", "Hardware errors"), ("apps", "Program crashes")]
+
+    def scan(self, cancel):
+        found, self.summary = self.scan_with_steps(lambda note: pdu_insights.scan_crashes(90, log=note))
+        s = self.summary
+        self.app.ui(lambda: self.app.dash_record("crashes", score=s["score"], verdict=s["verdict"], err=False))
+        return found
+
+    def count(self):
+        return len(self.result or [])
+
+    def finish_lines(self, total, failed):
+        if failed:
+            return ("Scan failed", "")
+        s = self.summary or {}
+        return (f"{s.get('score', 100)}", "stability out of 100")
+
+    def header(self):
+        s = self.summary or {}
+        if not self.result:
+            return "No crashes in the last 90 days", "Windows recorded no blue screens, restarts or crashes."
+        bits = [plural(s.get("bsod", 0), "blue screen"), plural(s.get("restarts", 0), "unexpected restart"),
+                plural(s.get("whea", 0), "hardware error"),
+                f"{s.get('apps', 0):,} program crash" + ("" if s.get("apps", 0) == 1 else "es")]
+        return (s.get("verdict") or "Crash report",
+                f"Stability {s.get('score', 100)}/100 \u00b7 last 30 days: " + ", ".join(bits))
+
+    def rows(self):
+        res = self.result or []
+        if not res:
+            self.list.empty = ("All quiet", "Windows recorded no crashes in the last 90 days.")
+            return []
+        out = []
+        for kind, title in self.GROUPS:
+            items = [f for f in res if f["kind"] == kind]
+            if not items:
+                continue
+            out.append({"kind": "group", "title": title, "right": str(sum(f["count"] for f in items))
+                        if kind != "pattern" else ""})
+            for f in items:
+                tone = {"high": "bad", "medium": "warn"}.get(f["severity"], "")
+                when = pdu_insights.ago(f["when"])
+                right = when
+                right2 = f"{f['count']} times" if f["count"] > 1 and kind != "pattern" else ""
+                out.append({"kind": "item", "icon": self.ICON[kind], "tone": tone, "title": f["title"],
+                            "sub": f["why"], "right": right, "right2": right2, "open": True, "item": f})
+        return out
+
+    def open_row(self, row):
+        f = row.get("item") or {}
+        facts = [("What happened", f.get("why", "")), ("What to do", f.get("advice", ""))]
+        if f.get("when"):
+            facts.append(("Last time", f["when"].strftime("%d %B %Y, %H:%M") + f" ({pdu_insights.ago(f['when'])})"))
+        if f.get("count", 1) > 1 and f.get("kind") != "pattern":
+            facts.append(("How often", f"{f['count']} times in the last 90 days"))
+        if f.get("module"):
+            facts.append(("Failed in", f["module"]))
+        if f.get("code"):
+            facts.append(("Stop code", f"0x{f['code']:X}"))
+        btns = []
+        kind = f.get("kind")
+        if kind in ("bsod",) or (kind == "app" and any(f.get("module", "").lower().startswith(p)
+                                                      for p in ("nvwgf", "nvoglv", "atio", "amdxx", "igd"))):
+            btns.append(("Open Drivers", "primary", lambda: self.app.open_page_named("Drivers")))
+        if kind in ("pattern", "whea") or f.get("code") in (0x1A, 0x50, 0x139, 0x13A, 0x124):
+            btns.append(("Test memory", "primary" if not btns else "outline",
+                         lambda: _open_uri(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32",
+                                                        "MdSched.exe"))))
+        if kind in ("app", "hang") and f.get("path") and os.path.exists(os.path.dirname(f["path"])):
+            btns.append(("Open its folder", "outline", lambda: open_item_location(self.app, {"path": f["path"]})))
+        if f.get("dump") and os.path.isfile(f["dump"]):
+            btns.append(("Show the dump", "outline", lambda: open_item_location(self.app, {"path": f["dump"]})))
+        self.details(f.get("title", ""), facts, btns[:2])
+
+
+class BootTab(InsightTab):
+    """Boot Story: how long each recent boot took (Windows times every one), whether it is
+    getting slower, and the programs, drivers and services that made it slower."""
+
+    PLANET, HERO, START_LABEL = "europa", "What slows my startup?", "Read my boots"
+    HINT = ("Windows times every boot. This shows how long yours take, whether they are getting slower, and "
+            "exactly which programs and drivers add seconds.")
+    FINISH_HINT = "Here's your boot story"
+    STEP_OF_NOTE = {"Reading Windows' boot timings": "times", "Finding what slowed them": "slow"}
+    KIND = {"app": "Program", "driver": "Driver", "service": "Service", "device": "Device",
+            "core": "Windows", "cache": "Windows", "optimization": "Windows"}
+
+    def __init__(self, app, parent):
+        self.admin = bool(is_admin())
+        self.boots, self.summary, self.no_admin = [], None, False
+        super().__init__(app, parent)
+        if not self.admin:
+            self._elevate_btn = GradientButton(self.extra, text="Restart as administrator",
+                                               command=lambda: relaunch_as_admin() and self.app.close_app())
+        GradientButton(self.extra, text="Startup apps",
+                       command=lambda: self.app.open_page_named("Startup Apps")).pack(side="left")
+
+    def steps(self):
+        return [("times", "Boot timings"), ("slow", "What slowed them")]
+
+    def scan(self, cancel):
+        try:
+            self.boots, degr = self.scan_with_steps(lambda note: pdu_insights.scan_boot(log=note))
+            self.no_admin = False
+        except pdu_insights.NeedsAdmin:
+            self.boots, degr, self.no_admin = [], [], True
+            self.step("times", "Needs administrator", "warn")
+        self.summary = pdu_insights.boot_summary(self.boots)
+        return degr
+
+    def count(self):
+        return len(self.boots)
+
+    def finish_lines(self, total, failed):
+        s = self.summary or {}
+        if failed or self.no_admin:
+            return ("\u2014", "needs administrator") if self.no_admin else ("Scan failed", "")
+        return (f"{s['last']:.0f} s" if s.get("last") else "\u2014", "last boot")
+
+    def header(self):
+        s = self.summary or {}
+        if self.no_admin:
+            return "Windows keeps boot timings for administrators", "Restart Orbit as administrator to read them."
+        if not s.get("last"):
+            return "No boot timings yet", "Windows records them after a full restart (not after waking from sleep)."
+        trend = s.get("trend") or 0
+        t = (f"{trend:+.0f} s slower lately" if trend > 1.5 else f"{-trend:.0f} s quicker lately" if trend < -1.5
+             else "steady lately")
+        return (f"Your last boot took {s['last']:.0f} seconds",
+                f"Average {s['avg']:.0f} s \u00b7 best {s['best']:.0f} s \u00b7 {t} \u00b7 {plural(len(self.boots), 'boot')} read")
+
+    def rows(self):
+        if self.no_admin:
+            self.list.empty = ("Needs administrator", "Windows only lets administrators read its boot timings.")
+            return []
+        out = []
+        if self.result:
+            out.append({"kind": "group", "title": "What made your boots slower", "right": "extra time"})
+            top = max(g["avg_s"] for g in self.result) or 1
+            for g in self.result[:40]:
+                k = self.KIND.get(g["kind"], "")
+                out.append({"kind": "item", "icon": {"driver": "driver", "service": "gear", "device": "chip"}.get(
+                    g["kind"], "app"), "tone": "warn" if g["avg_s"] >= 2 else "",
+                    "title": g["name"], "sub": f"{k} \u00b7 slowed {plural(g['boots'], 'boot')} \u00b7 "
+                                               f"last {pdu_insights.ago(g['last'])}",
+                    "right": f"+{g['avg_s']:.1f} s", "right2": f"up to {g['max_s']:.1f} s",
+                    "bar": g["avg_s"] / top, "open": True, "item": g})
+        if self.boots:
+            out.append({"kind": "group", "title": "Recent boots", "right": "time"})
+            top = max(b["total_s"] for b in self.boots) or 1
+            for b in self.boots:
+                out.append({"kind": "item", "icon": "boot", "tone": "warn" if b["degraded"] else "",
+                            "title": b["when"].strftime("%A %d %B, %H:%M"),
+                            "sub": f"Windows ready in {b['main_s']:.0f} s, then {b['post_s']:.0f} s settling in"
+                                   + (" \u00b7 slower than usual" if b["degraded"] else ""),
+                            "right": f"{b['total_s']:.0f} s", "bar": b["total_s"] / top})
+        if not out:
+            self.list.empty = ("No boot timings yet", "Restart the PC once and look again.")
+        return out
+
+    def refresh(self, keep=False):
+        super().refresh(keep)
+        btn = getattr(self, "_elevate_btn", None)
+        if btn is not None:
+            if self.no_admin:
+                btn.pack(side="left", padx=(0, self.px(10)))
+            else:
+                btn.pack_forget()
+
+    def open_row(self, row):
+        g = row.get("item") or {}
+        k = str(g.get("kind") or "")
+        what = {"app": "This program starts with Windows and kept the PC busy while it was starting up.",
+                "service": "This Windows service took longer than usual to start.",
+                "driver": "This driver took longer than usual to load.",
+                "device": "This device took longer than usual to get ready."}.get(
+            k, "Part of Windows took longer than usual.")
+        todo = {"app": "If you don't need it the moment you sign in, turn it off on the Startup page "
+                       "(you can still open it whenever you like).",
+                "service": "If it belongs to a program you no longer use, uninstall that program.",
+                "driver": "Look for a newer driver on the Drivers page.",
+                "device": "Update its driver, or unplug it if you don't use it."}.get(
+            k, "Nothing to do: Windows tunes this itself over the next few boots.")
+        facts = [("What happened", what), ("What to do", todo),
+                 ("Extra time", f"{g.get('avg_s', 0):.1f} s on average, up to {g.get('max_s', 0):.1f} s"),
+                 ("How often", f"{plural(g.get('boots', 0), 'boot')} recently")]
+        if g.get("file") and g.get("file") != g.get("name"):
+            facts.append(("File", g["file"]))
+        btn = {"app": ("Open Startup", lambda: self.app.open_page_named("Startup Apps")),
+               "driver": ("Open Drivers", lambda: self.app.open_page_named("Drivers")),
+               "device": ("Open Drivers", lambda: self.app.open_page_named("Drivers")),
+               "service": ("Open Uninstall", lambda: self.app.open_page_named("Uninstaller"))}.get(k)
+        self.details(g.get("name", ""), facts, [(btn[0], "primary", btn[1])] if btn else [])
+
+
+class PrivacyTab(InsightTab):
+    """Privacy Radar: every app Windows has recorded using the camera, microphone, location or
+    screen capture, newest first, with anything in use right now at the top."""
+
+    PLANET, HERO, START_LABEL = "ganymede", "Who used my camera?", "Check"
+    HINT = ("Windows keeps a record of which apps used your camera, microphone, location and screen capture, "
+            "and when. Nothing leaves your PC.")
+    FINISH_HINT = "Here's who used what"
+    STEP_OF_NOTE = {f"Reading {lbl.lower()} use": cap for cap, lbl in pdu_insights.PRIVACY_CAPS}
+    ICON = {"webcam": "camera", "microphone": "mic", "location": "pin", "graphicsCaptureProgrammatic": "screen"}
+
+    def steps(self):
+        return [(cap, lbl) for cap, lbl in pdu_insights.PRIVACY_CAPS]
+
+    def scan(self, cancel):
+        return self.scan_with_steps(lambda note: pdu_insights.scan_privacy(log=note))
+
+    def count(self):
+        return len(self.result or [])
+
+    def finish_lines(self, total, failed):
+        if failed:
+            return ("Scan failed", "")
+        return (str(total), "app recorded" if total == 1 else "apps recorded")
+
+    def header(self):
+        res = self.result or []
+        live = [u for u in res if u["live"]]
+        if not res:
+            return "No app has used your camera, microphone or location", "Windows has nothing recorded."
+        if live:
+            return (f"{', '.join(sorted({u['app'] for u in live})[:3])} "
+                    f"{'is' if len({u['app'] for u in live}) == 1 else 'are'} using "
+                    f"{', '.join(sorted({u['cap_label'].lower() for u in live}))} right now",
+                    f"{plural(len(res), 'app')} recorded \u00b7 click one for details")
+        week = [u for u in res if u["start"] and (datetime.datetime.now() - u["start"]).days < 7]
+        return (f"{plural(len(week), 'app')} used your devices this week" if week else
+                "Nothing used your devices this week",
+                f"{plural(len(res), 'app')} recorded in all \u00b7 newest first \u00b7 click one for details")
+
+    def rows(self):
+        res = self.result or []
+        if not res:
+            self.list.empty = ("Nothing recorded", "No app has used your camera, microphone, location or screen capture.")
+            return []
+        out = []
+        live = [u for u in res if u["live"]]
+        if live:
+            out.append({"kind": "group", "title": "In use right now", "right": str(len(live))})
+            out += [self._row(u) for u in live]
+        for cap, label in pdu_insights.PRIVACY_CAPS:
+            items = [u for u in res if u["cap"] == cap and not u["live"]]
+            if items:
+                out.append({"kind": "group", "title": label, "right": str(len(items))})
+                out += [self._row(u) for u in items]
+        return out
+
+    def _row(self, u):
+        dur = pdu_insights.duration_text(u["start"], u["stop"])
+        bits = [u["cap_label"]]
+        bits.append("in use now" if u["live"] else f"for {dur}" if dur else "")
+        if u.get("times", 1) > 1:
+            bits.append(f"{u['times']} records")
+        if not u["allowed"]:
+            bits.append("now blocked")
+        return {"kind": "item", "icon": self.ICON.get(u["cap"], "app"), "tone": "bad" if u["live"] else "",
+                "title": u["app"], "sub": " \u00b7 ".join(b for b in bits if b),
+                "right": "Now" if u["live"] else pdu_insights.ago(u["start"]),
+                "right2": u["start"].strftime("%d %b %Y") if u["start"] and not u["live"] else "",
+                "open": True, "item": dict(u, path=u["path"] if u["path"] and os.path.exists(u["path"]) else None)}
+
+    def open_row(self, row):
+        u = row.get("item") or {}
+        facts = [("Device", u.get("cap_label", "")),
+                 ("Last used", (u["start"].strftime("%d %B %Y, %H:%M") if u.get("start") else "")
+                  + (" (still in use)" if u.get("live") else
+                     f", for {pdu_insights.duration_text(u.get('start'), u.get('stop'))}")),
+                 ("Allowed", "Yes" if u.get("allowed") else "No, it's blocked now")]
+        if u.get("path"):
+            facts.append(("Program", u["path"]))
+        elif u.get("package"):
+            facts.append(("Store app", u["package"].split("_")[0]))
+        btns = [("Privacy settings", "primary", lambda: _open_uri(pdu_insights.privacy_settings_uri(u.get("cap"))))]
+        if u.get("path"):
+            btns.append(("Open its folder", "outline", lambda: open_item_location(self.app, {"path": u["path"]})))
+        self.details(u.get("app", ""), facts, btns)
+
+
+class HealthTab(InsightTab):
+    """Hardware Health: each drive's health, wear, temperature and how much running time it
+    has left at its pace so far, and the battery's wear on a laptop."""
+
+    PLANET, HERO, START_LABEL = "callisto", "How healthy is my hardware?", "Check health"
+    HINT = ("Reads your drives' own health counters (wear, temperature, errors) and, on a laptop, how much "
+            "of the battery's capacity is left.")
+    FINISH_HINT = "Here's your hardware's health"
+    STEP_OF_NOTE = {"Reading drive health": "disks", "Reading battery health": "battery"}
+
+    def __init__(self, app, parent):
+        self.admin = bool(is_admin())
+        self.health = None
+        super().__init__(app, parent)
+        if not self.admin:
+            self._elevate_btn = GradientButton(self.extra, text="Restart as administrator",
+                                               command=lambda: relaunch_as_admin() and self.app.close_app())
+
+    def steps(self):
+        return [("disks", "Drives"), ("battery", "Battery")]
+
+    def scan(self, cancel):
+        self.health = self.scan_with_steps(lambda note: pdu_insights.scan_health(log=note))
+        return self.health
+
+    def count(self):
+        h = self.health or {}
+        return len(h.get("disks") or []) + (1 if h.get("battery") else 0)
+
+    def _worst(self):
+        h = self.health or {}
+        bad = [d for d in h.get("disks") or [] if (d.get("health") or "Healthy") != "Healthy"]
+        worn = [d for d in h.get("disks") or [] if isinstance(d.get("wear"), (int, float)) and d["wear"] >= 80]
+        hot = [d for d in h.get("disks") or [] if isinstance(d.get("temp"), (int, float)) and d["temp"] >= 65]
+        return bad, worn, hot
+
+    def finish_lines(self, total, failed):
+        if failed:
+            return ("Scan failed", "")
+        bad, worn, hot = self._worst()
+        return ("Check" if bad else "Good", "hardware health")
+
+    def header(self):
+        h = self.health or {}
+        bad, worn, hot = self._worst()
+        disks = h.get("disks") or []
+        if bad:
+            return f"{bad[0]['name']} reports a problem", "Back up what's on it now."
+        if worn:
+            return f"{worn[0]['name']} is near the end of its rated life", "Plan to replace it, and keep backups."
+        if hot:
+            return f"{hot[0]['name']} is running hot", "Check the airflow round it."
+        sub = plural(len(disks), "drive")
+        b = h.get("battery")
+        if b:
+            sub += f" \u00b7 battery at {100 - b['wear_pct']:.0f}% of its original capacity"
+        if h.get("admin_needed"):
+            sub += " \u00b7 restart as administrator for wear and temperature"
+        return "Your hardware looks healthy", sub
+
+    def rows(self):
+        h = self.health or {}
+        out = []
+        disks = h.get("disks") or []
+        if disks:
+            out.append({"kind": "group", "title": "Drives", "right": "wear"})
+            for d in disks:
+                bits = [f"{d.get('bus') or ''} {d.get('media') or ''}".strip() or "Drive",
+                        fmt_disk(d.get("size") or 0), d.get("health") or "Unknown"]
+                if isinstance(d.get("temp"), (int, float)) and d["temp"] > 0:
+                    bits.append(f"{d['temp']:.0f} \u00b0C")
+                if d.get("life_hours"):
+                    bits.append(f"about {d['life_hours'] / 8760:.0f} years of running time left")
+                wear = d.get("wear")
+                tone = "bad" if (d.get("health") or "Healthy") != "Healthy" or (isinstance(wear, (int, float))
+                                                                                  and wear >= 80) else ""
+                out.append({"kind": "item", "icon": "drive", "tone": tone, "title": d.get("name") or "Drive",
+                            "sub": " \u00b7 ".join(bits),
+                            "right": f"{wear:.0f}% used" if isinstance(wear, (int, float)) else
+                            ("Needs administrator" if d.get("denied") else "Not reported"),
+                            "bar": (wear / 100.0) if isinstance(wear, (int, float)) else None,
+                            "open": True, "item": dict(d, kind="disk")})
+        b = h.get("battery")
+        out.append({"kind": "group", "title": "Battery", "right": ""})
+        if b:
+            out.append({"kind": "item", "icon": "battery", "tone": "warn" if b["wear_pct"] >= 30 else "",
+                        "title": b.get("name") or "Battery",
+                        "sub": f"Holds {b['full']:,} of its original {b['design']:,} mWh"
+                               + (f" \u00b7 {b['cycles']} charge cycles" if b.get("cycles") else ""),
+                        "right": f"{100 - b['wear_pct']:.0f}% left", "bar": max(0.0, 1 - b["wear_pct"] / 100),
+                        "open": True, "item": dict(b, kind="battery")})
+        else:
+            out.append({"kind": "item", "icon": "battery", "title": "No battery",
+                        "sub": "This PC runs on mains power.", "right": ""})
+        return out
+
+    def refresh(self, keep=False):
+        super().refresh(keep)
+        btn = getattr(self, "_elevate_btn", None)
+        if btn is not None:
+            if (self.health or {}).get("admin_needed"):
+                btn.pack(side="left")
+            else:
+                btn.pack_forget()
+
+    def open_row(self, row):
+        d = row.get("item") or {}
+        if d.get("kind") == "battery":
+            w = d.get("wear_pct", 0)
+            facts = [("Capacity", f"{d['full']:,} mWh of {d['design']:,} mWh when new ({100 - w:.0f}%)"),
+                     ("What it means", "A battery slowly loses capacity as it ages. Below about 70% you'll notice "
+                                       "shorter runs; below 50% it's worth replacing."),
+                     ("To make it last", "Avoid keeping it at 100% and hot for long; many laptops have a setting "
+                                         "to stop charging at 80%.")]
+            if d.get("cycles"):
+                facts.insert(1, ("Charge cycles", str(d["cycles"])))
+            self.details("Battery", facts)
+            return
+        wear = d.get("wear")
+        facts = [("Health", d.get("health") or "Unknown"),
+                 ("Type", f"{d.get('bus') or ''} {d.get('media') or ''}, {fmt_disk(d.get('size') or 0)}".strip())]
+        if isinstance(wear, (int, float)):
+            facts.append(("Wear", f"{wear:.0f}% of its rated writes used"))
+        if d.get("hours"):
+            facts.append(("Running time", f"{d['hours']:,} hours ({d['hours'] / 8760:.1f} years)"))
+        if d.get("life_hours"):
+            facts.append(("Life left", f"About {d['life_hours'] / 8760:.0f} more years of running time at this pace"))
+        if isinstance(d.get("temp"), (int, float)) and d["temp"] > 0:
+            facts.append(("Temperature", f"{d['temp']:.0f} \u00b0C now"
+                          + (f", {d['tempmax']:.0f} \u00b0C at most" if d.get("tempmax") else "")))
+        errs = (d.get("rerr") or 0) + (d.get("werr") or 0)
+        if errs:
+            facts.append(("Errors", f"{errs:,} read/write errors it couldn't fix: back up this drive"))
+        if d.get("denied"):
+            facts.append(("Note", "Restart Orbit as administrator to read its wear and temperature."))
+        self.details(d.get("name") or "Drive", facts)
+
+
+class MoveTab(ToolTab):
+    """Move to a New PC: on the old PC, save every installed app and Orbit's settings to one
+    .orbit file; on the new one, open it and Orbit reinstalls the apps winget knows (quietly,
+    one after another) and lists the rest to download by hand."""
+
+    PLANET, HERO, START_LABEL = "iapetus", "Moving to a new PC?", "Start the move"
+    HINT = ("Saves a list of every app on this PC, and Orbit's settings, to one file. Open it in Orbit on "
+            "your new PC and it reinstalls them for you.")
+    FINISH_HINT = "Here's what's in your move file"
+    FLAT = True
+    MIN_SCAN_S, STEP_TAU = 1.8, 2.0
+    INTRO_AFTER = False
+
+    def __init__(self, app, parent):
+        self.mode, self.path, self.bundle, self.installing = "export", "", None, False
+        super().__init__(app, parent)
+        self.open_link = GradientButton(self.extra, text="Open a move file", command=self.open_file)
+        self.open_link.pack(side="left", padx=(0, self.px(8)))
+        self.settings_link = GradientButton(self.extra, text="Use its Orbit settings", command=self._use_settings)
+
+    def steps(self):
+        if self.mode == "import":
+            return [("read", "The move file"), ("here", "This PC's apps")]
+        return [("winget", "Apps winget knows"), ("all", "Every installed program"), ("settings", "Orbit's settings")]
+
+    def intro_note(self):
+        return "On your new PC: Save my apps there first, or open your move file with Open a move file."
+
+    def start_scan(self):
+        if self.scanning or self.app.busy:
+            return
+        if self.result is None and not self.path:          # first time: which side of the move is this?
+            UpdateInfoDialog(self.app, "Which PC is this?",
+                             [("Old PC", "Save a list of its apps and Orbit's settings to a move file."),
+                              ("New PC", "Open the move file you saved on the old one, and Orbit reinstalls "
+                                         "the apps.")],
+                             [("Old PC: save my apps", "primary", self._save_new),
+                              ("New PC: open a move file", "outline", self.open_file)])
+            return
+        if self.mode == "import" and self.path:            # Scan again: the same move file
+            ToolTab.start_scan(self)
+            return
+        self._save_new()
+
+    def _save_new(self):
+        if self.scanning or self.app.busy:
+            return
+        name = f"Orbit move - {platform.node() or 'my PC'}.orbit"
+        path = filedialog.asksaveasfilename(parent=self.app, title="Save your move file", initialfile=name,
+                                            defaultextension=".orbit",
+                                            filetypes=[("Orbit move file", "*.orbit"), ("All files", "*.*")])
+        if not path:
+            return
+        self.mode, self.path = "export", path
+        ToolTab.start_scan(self)
+
+    def open_file(self):
+        if self.scanning or self.installing:
+            return
+        path = filedialog.askopenfilename(parent=self.app, title="Open a move file",
+                                          filetypes=[("Orbit move file", "*.orbit"), ("All files", "*.*")])
+        if not path:
+            return
+        self.mode, self.path = "import", path
+        ToolTab.start_scan(self)
+
+    def scan(self, cancel):
+        marks = {"Reading the apps winget knows": "winget", "Reading every installed program": "all",
+                 "Adding Orbit's settings": "settings", "Reading this PC's apps": "here"}
+        last = []
+
+        def note(line):
+            self.status_line = line
+            if last:
+                self.step(last[-1], "Done")
+            if line in marks:
+                last.append(marks[line])
+        if self.mode == "import":
+            self.step("read", "Read")
+            self.bundle = pdu_move.read_bundle(self.path)
+            res = pdu_move.plan(self.bundle, log=note)
+            for a in res:
+                a["tick"] = True if a["state"] == "install" else None
+        else:
+            self.bundle = pdu_move.export_bundle(self.path, log=note)
+            res = [dict(a, state="saved", tick=None) for a in self.bundle["apps"]]
+        if last:
+            self.step(last[-1], "Done")
+        return res
+
+    def count(self):
+        return len(self.result or [])
+
+    def finish_lines(self, total, failed):
+        if failed:
+            return ("Couldn't", "read the file" if self.mode == "import" else "save the file")
+        if self.mode == "import":
+            n = sum(1 for a in self.result or [] if a["state"] == "install")
+            return (str(n), "app to install" if n == 1 else "apps to install")
+        return (str(total), "apps saved")
+
+    def _chosen(self):
+        return [a for a in self.result or [] if a.get("tick") and a["state"] == "install"]
+
+    def header(self):
+        res = self.result or []
+        if self.mode == "import":
+            b = self.bundle or {}
+            made = datetime.datetime.fromtimestamp(b.get("made", 0)).strftime("%d %B %Y") if b.get("made") else ""
+            n_here = sum(1 for a in res if a["state"] == "here")
+            n_man = sum(1 for a in res if a["state"] == "manual")
+            return (f"{plural(len(res), 'app')} from {b.get('from') or 'your old PC'}",
+                    f"Saved {made} \u00b7 {n_here} already here \u00b7 {len(self._chosen())} ticked to install"
+                    f" \u00b7 {n_man} to download yourself")
+        wg = sum(1 for a in res if a.get("id"))
+        return (f"Saved {plural(len(res), 'app')} to {os.path.basename(self.path)}",
+                f"Orbit can reinstall {wg} of them on your new PC; the rest are listed with where to get them. "
+                "Copy the file to the new PC and open it there.")
+
+    def action_state(self):
+        if self.mode == "import":
+            ch = self._chosen()
+            if self.installing:
+                return "Installing\u2026", False
+            return (f"Install {len(ch)}" if ch else "Install"), bool(ch)
+        return "Show the file", bool(self.path and os.path.isfile(self.path))
+
+    def refresh(self, keep=False):
+        super().refresh(keep)
+        if self.mode == "import" and (self.bundle or {}).get("settings"):
+            self.settings_link.pack(side="left", padx=(0, self.px(8)))
+        else:
+            self.settings_link.pack_forget()
+
+    def rows(self):
+        res = self.result or []
+        if not res:
+            self.list.empty = ("No apps", "There's nothing in this move file.")
+            return []
+        groups = ((("install", "Orbit can install these"), ("manual", "Download these yourself"),
+                   ("done", "Installed"), ("failed", "Couldn't install"), ("here", "Already on this PC"))
+                  if self.mode == "import" else
+                  (("saved", "Saved to the move file"),))
+        out = []
+        for state, title in groups:
+            items = [a for a in res if a["state"] == state]
+            if not items:
+                continue
+            out.append({"kind": "group", "title": title, "right": str(len(items))})
+            for a in items:
+                bits = [b for b in (a.get("publisher"), f"version {a['version']}" if a.get("version") else "") if b]
+                if self.mode == "export":
+                    bits.append("winget can reinstall it" if a.get("id") else "download it yourself")
+                elif a.get("note"):
+                    bits.append(a["note"])
+                right = {"install": "winget", "manual": "Find it", "here": "Here", "done": "Installed",
+                         "failed": "Failed", "saved": "winget" if a.get("id") else ""}.get(state, "")
+                if a.get("busy"):
+                    right = "Installing\u2026"
+                out.append({"kind": "item", "icon": "box", "tone": {"failed": "bad", "done": "good"}.get(state, ""),
+                            "title": a["name"], "sub": " \u00b7 ".join(bits) or (a.get("id") or ""),
+                            "tick": a.get("tick") if state == "install" else None, "right": right,
+                            "open": state == "manual", "item": a})
+        return out
+
+    def open_row(self, row):
+        a = row.get("item") or {}
+        url = a.get("site") or ("https://www.bing.com/search?q=" + urllib.parse.quote(f"{a.get('name', '')} download"))
+        webbrowser.open(url)
+
+    def act(self):
+        if self.mode != "import":
+            if self.path and os.path.isfile(self.path):
+                open_item_location(self.app, {"path": self.path})
+            return
+        todo = self._chosen()
+        if not todo or self.installing:
+            return
+        self.installing = True
+        self.app._set_busy(True)
+        self.refresh(keep=True)
+
+        def work():
+            for a in todo:
+                a["busy"] = True
+                self.app.ui(lambda: self.refresh(keep=True))
+                try:
+                    ok, msg = pdu_move.install(a["id"], a.get("source") or "winget",
+                                               log=lambda ln: self.app.log(f"   {ln}"))
+                except Exception as e:
+                    ok, msg = False, str(e)
+                a["busy"], a["tick"], a["note"] = False, None, msg
+                a["state"] = "done" if ok else "failed"
+                self.app.ui(lambda: self.refresh(keep=True))
+            self.app.ui(finished)
+
+        def finished():
+            self.installing = False
+            self.app._set_busy(False)
+            done = [a for a in todo if a["state"] == "done"]
+            if done:
+                add_history(f"Installed {plural(len(done), 'app')} from a move file",
+                            ", ".join(a["name"] for a in done[:8]) + (" and more" if len(done) > 8 else ""), "update")
+            self.refresh(keep=True)
+            self.app.status.set(f"Installed {len(done)} of {len(todo)} apps.")
+        threading.Thread(target=work, daemon=True).start()
+
+    def _use_settings(self):
+        b = self.bundle or {}
+        if not b.get("settings"):
+            return
+        new = pdu_move.apply_settings(b, self.app.settings)
+        self.app.settings.clear()
+        self.app.settings.update(new)
+        save_settings(self.app.settings)
+        if new.get("appearance") or new.get("theme"):
+            self.app.set_theme(appearance_of(new) if appearance_of(new) != "system" else "system")
+        add_history("Used Orbit's settings from a move file", os.path.basename(self.path), "other")
+        self.app.status.set("Orbit's settings from your old PC are in place.")
+
+
+class RegistrySummary(tk.Canvas):
+    """The Registry results' left column: how many leftovers, a line per kind (click one to
+    jump to it in the list), how many are ticked, Fix, and the Report / Undo / Scan again icons."""
+
+    W = 250
+
+    def __init__(self, tab):
+        self.tab, self.app, self.px = tab, tab.app, tab.app.px
+        super().__init__(tab, width=self.px(self.W), highlightthickness=0, bd=0)
+        self.f_big = tkfont.Font(root=self, family=HEAD, size=26, weight="bold")
+        self.f_lbl = tkfont.Font(root=self, family=FONT, size=10)
+        self.f_kind = tkfont.Font(root=self, family=FONT, size=10)
+        self.f_cap = tkfont.Font(root=self, family=HEAD, size=8, weight="bold")
+        self.hot, self._kinds = None, []
+        self.fix = GradientButton(self, text="Fix", style="Accent.TButton", command=tab._act)
+        self.icons = tk.Frame(self, bd=0, highlightthickness=0)
+        self.report_btn = IconLink(self.icons, self.app, "", "file", tab._open_report,
+                                   hint="Open the report of the last scan")
+        self.undo_btn = IconLink(self.icons, self.app, "", "undo", tab._undo_last,
+                                 hint="Put back what the last fix removed, from its backup")
+        self.scan_btn = IconLink(self.icons, self.app, "", "refresh", tab.start_scan, busy=lambda: tab.scanning,
+                                 hint="Scan the registry again (F5)")
+        for b in (self.report_btn, self.undo_btn, self.scan_btn):
+            b.pack(side="left", padx=self.px(2))
+        self.bind("<Configure>", lambda _e: self.redraw())
+        self.bind("<Motion>", self._motion)
+        self.bind("<Leave>", lambda _e: self._set_hot(None))
+        self.bind("<Button-1>", self._click)
+
+    def hint_at(self, x, y):
+        k = self._kind_at(y)
+        return f"Show the {k[1].lower()} in the list" if k else None
+
+    def _kind_at(self, y):
+        return next((k for k in self._kinds if k[2] <= y <= k[3]), None)
+
+    def _set_hot(self, k):
+        if k != self.hot:
+            self.hot = k
+            self.configure(cursor="hand2" if k else "")
+            self.redraw()
+
+    def _motion(self, e):
+        k = self._kind_at(e.y)
+        self._set_hot(k[0] if k else None)
+
+    def _click(self, e):
+        k = self._kind_at(e.y)
+        if k:
+            self.tab.jump_to(k[1])
+
+    @aa_drawn
+    def redraw(self):
+        c = getattr(self.app, "c", None)
+        if not c:
+            return
+        px = self.px
+        self.delete("all")
+        bg = c["bg"]
+        self.configure(bg=bg)
+        self.icons.configure(bg=bg)
+        W, H = self.winfo_width(), self.winfo_height()
+        tab = self.tab
+        res = tab.result or []
+        x0, x1 = px(8), W - px(24)
+        y = px(14)
+        self.create_text(x0, y, text=f"{len(res):,}", anchor="nw", font=self.f_big, fill=c["text"])
+        y += px(44)
+        self.create_text(x0, y, text="leftover found" if len(res) == 1 else "leftovers found", anchor="nw",
+                         font=self.f_lbl, fill=c["muted"])
+        y += px(34)
+        # a line per kind, biggest first; the rest as Other
+        counts = {}
+        for i in res:
+            counts[i["cat"]] = counts.get(i["cat"], 0) + 1
+        titles = {cat: t for cat, t, _r, _d in pdu_registry.RULES}
+        kinds = sorted(counts.items(), key=lambda kv: -kv[1])
+        self._kinds = []
+        self.create_text(x0, y, text="BY KIND", anchor="nw", font=self.f_cap, fill=blend(bg, c["muted"], 0.85))
+        y += px(22)
+        for cat, n in kinds[:7]:
+            title = titles.get(cat, cat)
+            hot = self.hot == cat
+            rh = px(26)
+            hv = pill_hover(self, ("k", cat), hot, self.redraw)
+            if hv > 0.01:
+                round_rect(self, x0 - px(6), y - px(1), x1 + px(6), y + rh - px(3), px(7),
+                           fill=blend(bg, c["text"], 0.06 * hv), outline="")
+            self.create_text(x0, y + rh / 2 - px(1), text=fit_text(title, self.f_kind, x1 - x0 - px(46)),
+                             anchor="w", font=self.f_kind, fill=blend(blend(bg, c["text"], 0.82), c["text"], hv))
+            self.create_text(x1, y + rh / 2 - px(1), text=f"{n:,}", anchor="e", font=self.f_kind, fill=c["muted"])
+            self._kinds.append((cat, title, y, y + rh))
+            y += rh
+        rest = sum(n for _c, n in kinds[7:])
+        if rest:
+            self.create_text(x0, y + px(12), text="Other", anchor="w", font=self.f_kind, fill=c["muted"])
+            self.create_text(x1, y + px(12), text=f"{rest:,}", anchor="e", font=self.f_kind, fill=c["muted"])
+            y += px(26)
+        # ticked: a bar and a line
+        y += px(16)
+        ch = tab._chosen()
+        frac = len(ch) / len(res) if res else 0.0
+        round_rect(self, x0, y, x1, y + px(6), px(3), fill=blend(bg, c["text"], 0.09), outline="")
+        if frac > 0.003:
+            round_rect(self, x0, y, x0 + max(px(6), (x1 - x0) * frac), y + px(6), px(3), fill=c["text"], outline="")
+        y += px(16)
+        risks = {i.get("risk") for i in ch}
+        line = (f"{len(ch):,} ticked" + (", all low risk" if ch and risks <= {"low"} else "")) if ch else \
+            "Nothing ticked yet"
+        self.create_text(x0, y, text=line, anchor="nw", font=self.f_lbl, fill=c["muted"])
+        y += px(22)
+        locked = sum(1 for i in res if i.get("tick") is None)
+        if locked:
+            self.create_text(x0, y, text=f"{locked:,} for all users need administrator rights", anchor="nw",
+                             font=self.f_lbl, fill=blend(bg, c["muted"], 0.8), width=x1 - x0)
+            y += px(40)
+        y += px(8)
+        # Fix, full width, and the icons under it
+        self.create_window((x0 + x1) / 2, y, window=self.fix, anchor="n")
+        y += px(56)
+        self.create_window((x0 + x1) / 2, y, window=self.icons, anchor="n")
+        # a hairline between the column and the list
+        self.create_line(W - px(1), px(10), W - px(1), H - px(10), fill=blend(bg, c["text"], 0.07))
 
 
 class RegistryTab(ToolTab):
@@ -29199,12 +30904,24 @@ class RegistryTab(ToolTab):
         self.admin = bool(is_admin())
         self.last_backup = self.report = None
         super().__init__(app, parent)
-        self.report_link = ttk.Label(self.extra, text="Report", style="Link.TLabel", cursor="hand2")
-        self.report_link.bind("<Button-1>", lambda _e: self._open_report())
-        self.undo_link = ttk.Label(self.extra, text="Undo last fix", style="Link.TLabel", cursor="hand2")
-        self.undo_link.bind("<Button-1>", lambda _e: self._undo_last())
-        if not self.admin:                  # entries for all users need it
-            self._elevate_btn = GradientButton(self.extra, text="Restart as administrator", command=self._elevate)
+        self.report_link = GradientButton(self.extra, text="Report", command=self._open_report)
+        self.undo_link = GradientButton(self.extra, text="Undo last fix", command=self._undo_last)
+        # option C: the summary column on the left, the list on the right under a thin strip
+        # (with the x); the ToolTab header is not shown
+        self.bar.pack_forget()
+        self.list.pack_forget()
+        self.summary = RegistrySummary(self)
+        self.summary.pack(side="left", fill="y", padx=(0, self.px(18)))
+        strip = ttk.Frame(self, style="App.TFrame")
+        strip.pack(side="top", fill="x")
+        self.strip_lbl = ttk.Label(strip, text="", style="Muted.TLabel")
+        self.strip_lbl.pack(side="left", padx=(self.px(20), 0))
+        self.close_btn.pack_forget()
+        self.close_btn2 = IconLink(strip, app, "", "close", self.back_to_planet,
+                                   hint="Close the results and go back to the planet")
+        self.close_btn2.pack(side="right")
+        self.list.pack(side="top", fill="both", expand=True)
+        tk.Misc.tkraise(self.orb)                  # (the planet screen stays over the new parts)
 
     @staticmethod
     def folder():
@@ -29263,18 +30980,39 @@ class RegistryTab(ToolTab):
 
     def refresh(self, keep=False):
         super().refresh(keep)
-        for w in (self.report_link, self.undo_link):
-            w.pack_forget()
-        if self.report and os.path.isfile(self.report):
-            self.report_link.pack(side="left", padx=(0, self.px(14)))
-        if self.last_backup and os.path.isfile(self.last_backup):
-            self.undo_link.pack(side="left", padx=(0, self.px(14)))
-        btn = getattr(self, "_elevate_btn", None)
-        if btn is not None:
-            if any(i.get("tick") is None for i in self.result or []):
-                btn.pack(side="left")
-            else:
-                btn.pack_forget()
+        sm = getattr(self, "summary", None)
+        if sm is None:
+            return
+        text, ok = self.action_state()
+        sm.fix.configure(text=text, state="normal" if ok else "disabled")
+        sm.report_btn.hint = ("Open the report of the last scan" if self.report and os.path.isfile(self.report)
+                              else "No report yet: it's written after each scan")
+        sm.undo_btn.hint = ("Put back what the last fix removed, from its backup"
+                            if self.last_backup and os.path.isfile(self.last_backup) else "Nothing to undo yet")
+        self.strip_lbl.configure(text="Click an entry for details \u00b7 right-click it for its file or Registry Editor"
+                                 if self.result else "")
+        sm.redraw()
+
+    def jump_to(self, title):
+        """Scroll the list to a kind's group (from the summary column)."""
+        lst = self.list
+        i = next((k for k, r in enumerate(lst.rows) if r.get("kind") == "group" and r.get("title") == title), None)
+        if i is None or i >= len(lst._ys):
+            return
+        lst.offset = float(lst._ys[i])
+        clamp = getattr(lst, "_clamp", None)
+        if clamp:
+            clamp()
+        lst.redraw()
+
+    def apply_colors(self, c):
+        super().apply_colors(c)
+        sm = getattr(self, "summary", None)
+        if sm is not None:
+            sm.redraw()
+            sm.fix._draw()
+            for b in (sm.report_btn, sm.undo_btn, sm.scan_btn, self.close_btn2):
+                b.redraw()
 
     def rows(self):
         res = self.result or []
@@ -29831,7 +31569,9 @@ class _StatusRouter:
 
 class App(tk.Tk):
     def __init__(self):
+        global _APP
         super().__init__()
+        _APP = self
         self.title(APP_WINDOW_TITLE)
         try:                                    # every size: Windows picks the sharpest one
             self._app_icons = [tk.PhotoImage(data=APP_ICON_PNG[s]) for s in sorted(APP_ICON_PNG, reverse=True)]
@@ -30005,6 +31745,11 @@ class App(tk.Tk):
         self.welcome = None if DESIGN_THREE else WelcomePage(self, top)
         if self.welcome is not None:
             top.add(self.welcome, text="Welcome")
+        # Orbit 2.0: your PC's orbit (the Orbit menu opens it): each section's planet round the
+        # black hole, drifting out and dimming when its area needs looking after
+        self.orbit_view = BlackHoleWelcome(self, top) if DESIGN_THREE else None
+        if self.orbit_view is not None:
+            top.add(self.orbit_view, text="Orbit")
         self.dashboard = DashboardTab(self, top)
         top.add(self.dashboard, text="Dashboard")
         page = ttk.Frame(top, style="App.TFrame", padding=(0, px(6), 0, 0))
@@ -30186,6 +31931,11 @@ class App(tk.Tk):
             self.maintenance = MaintenanceTab(self, top)
             top.add(self.maintenance, text="Maintenance")
             self.tool_tabs.append(self.maintenance)
+            for title, cls in (("Crashes", CrashesTab), ("Boot", BootTab), ("Privacy", PrivacyTab),
+                               ("Health", HealthTab), ("Move", MoveTab)):
+                tab = cls(self, top)
+                top.add(tab, text=title)
+                self.tool_tabs.append(tab)
         self.monitor_tab = MonitorTab(self, top)
         top.add(self.monitor_tab, text="Monitor")
         self.status_page = None
@@ -30197,6 +31947,8 @@ class App(tk.Tk):
         self.palette = CommandPalette(self)            # Ctrl+K from anywhere
         self.after(50, self.restore_saved_results)     # Startup: what it found last time
         self.after(1500, self.prewarm_planets)         # every page's planet, ready before it is opened
+        self.after(2600, self.show_autopilot_report)   # what Autopilot did since Orbit was last open
+        self.after(20000, self._quiet_crash_check)     # the Insights planet's health (once a day)
         self.after(2500, lambda: ScanOrb.stow_all(self))   # (the results under closed pages' planets)
         self.bind("<Configure>", lambda e: e.widget is self and self._prewarm_soon(), add="+")
         self.bind_all("<Control-k>", self.palette.toggle)
@@ -30207,6 +31959,12 @@ class App(tk.Tk):
         self.bind("<Control-Tab>", lambda _e: self._key_page_step(1))
         self.bind("<Control-Shift-Tab>", lambda _e: self._key_page_step(-1))
         self.bind_all("<F5>", lambda _e: self._key_scan())
+        self.bind_all("<Motion>", self._hint_motion, add="+")       # every control's tooltip (HintTip)
+        self.bind_all("<Leave>", self._hint_leave, add="+")
+        self.bind_all("<ButtonPress>", lambda e: HintTip.point(e.widget, None) if not isinstance(e.widget, str)
+                      else None, add="+")
+        self.bind_all("<Control-z>", self._key_undo)
+        self.bind_all("<Control-Z>", self._key_undo)
         self.bind_all("<Control-f>", lambda _e: self._key_search())
         self.bind_all("<Control-F>", lambda _e: self._key_search())
         self.alerts = AlertWatcher(self)                # CPU / memory / heat / disk alerts
@@ -30572,6 +32330,12 @@ class App(tk.Tk):
                 welcome.on_show()
             elif welcome.shown:
                 welcome.on_hide()
+        ov = getattr(self, "orbit_view", None)
+        if ov is not None:
+            if title == "Orbit":
+                ov.on_show()
+            elif ov.shown:
+                ov.on_hide()
 
     # ---- design three: sections ------------------------------------------------------------
     def stage_veil(self):
@@ -31210,6 +32974,234 @@ class App(tk.Tk):
         except tk.TclError:
             pass
         self._history_dlg = HistoryDialog(self)
+
+    def section_health(self):
+        """Each section's health for the Welcome orbit: {section: (0..1 or None, one line)}.
+        From the checks' latest results (kept between runs) and the drives' free space; None
+        where nothing has been checked yet."""
+        now = time.time()
+        if now - getattr(self, "_health_at", 0) > 60 and not getattr(self, "_health_busy", False):
+            self._health_busy = True                     # (drives are read off the UI thread: a
+            res0 = dict((self.settings.get("dash") or {}).get("res") or {})    # sleeping disk can take a while)
+
+            def work():
+                try:
+                    h = self._compute_health(res0)
+                except Exception:
+                    h = {}
+                self.ui(lambda: (setattr(self, "_health", h), setattr(self, "_health_at", time.time()),
+                                 setattr(self, "_health_busy", False)))
+            threading.Thread(target=work, daemon=True).start()
+        return getattr(self, "_health", None) or {}
+
+    def _compute_health(self, res):
+        now = time.time()
+        out = {}
+
+        def fresh(r, days=30):
+            return r if isinstance(r, dict) and now - r.get("at", 0) < days * 86400 and not r.get("err") else None
+        # Clean: the system drive's free space, and the junk last found
+        du_ = None
+        try:
+            du_ = shutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\")
+            free = du_.free / du_.total
+        except OSError:
+            free = None
+        junk = (fresh(res.get("cleaner")) or {}).get("bytes")
+        if free is not None and du_ is not None:
+            h = min(1.0, free / 0.25)
+            line = f"{fmt_disk(du_.free)} free on the system drive"
+            if junk:
+                h = min(h, 1.0 - min(0.6, junk / (12 * 1024 ** 3)))
+                line += f" · {fmt_disk(junk)} of junk found"
+            out["Clean"] = (max(0.0, h), line)
+        # Apps: updates waiting
+        ups = [fresh(res.get(k)) for k in ("pkg:Programs", "pkg:Python", "pkg:Node.js", "pkg:.NET", "pkg:VC++")]
+        ups = [u for u in ups if u]
+        if ups:
+            n = sum(u.get("updates", 0) for u in ups)
+            out["Apps"] = (max(0.25, 1 - 0.07 * n), "Every app is up to date" if not n else
+                           f"{plural(n, 'update')} waiting")
+        d = fresh(res.get("drivers"))
+        if d:
+            n = d.get("updates", 0)
+            out["Drivers"] = (max(0.25, 1 - 0.15 * n), "Drivers are up to date" if not n else
+                              f"{plural(n, 'driver update')} available")
+        st = fresh(res.get("startup"), 90)
+        if st:
+            n = st.get("enabled", 0)
+            out["Optimize"] = (max(0.3, 1 - 0.04 * max(0, n - 8)), f"{plural(n, 'app')} start with Windows")
+        cr = fresh(res.get("crashes"), 7)
+        if cr:
+            sc = cr.get("score", 100)
+            out["Insights"] = (sc / 100.0, f"Stability {sc}/100" + (f" · {cr['verdict']}" if cr.get("verdict") else ""))
+        worst = None
+        try:
+            mask = ctypes.windll.kernel32.GetLogicalDrives()
+        except Exception:
+            mask = 0
+        for k in range(26):
+            root = f"{chr(65 + k)}:\\"
+            if not mask >> k & 1 or ctypes.windll.kernel32.GetDriveTypeW(root) != 3:     # (fixed drives)
+                continue
+            try:
+                u = shutil.disk_usage(root)
+            except OSError:
+                continue
+            if u.total > 8 * 1024 ** 3:
+                f = u.free / u.total
+                if worst is None or f < worst[0]:
+                    worst = (f, root.rstrip("\\"), u.free)
+        if worst:
+            out["Status"] = (min(1.0, worst[0] / 0.15), f"Fullest drive: {worst[1]} with {fmt_disk(worst[2])} free")
+        return out
+
+    def _quiet_crash_check(self):
+        """Once a day, in the background: the crash records, for the Insights planet's health."""
+        res = (self.settings.get("dash") or {}).get("res") or {}
+        if time.time() - (res.get("crashes") or {}).get("at", 0) < 86400:
+            return
+
+        def work():
+            try:
+                _f, s = pdu_insights.scan_crashes(30)
+                self.ui(lambda: self.dash_record("crashes", score=s["score"], verdict=s["verdict"], err=False))
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def set_autopilot(self, plan):
+        """Turn Autopilot on (plan from pdu_autopilot.PLANS) or off: its Task Scheduler task."""
+        def work():
+            return pdu_autopilot.set_schedule(plan)
+
+        def done(out):
+            ok, msg = out if isinstance(out, tuple) else (False, str(out))
+            if ok:
+                self.settings["autopilot"] = plan
+                save_settings(self.settings)
+                add_history("Autopilot: " + (pdu_autopilot.PLANS[plan][0].lower() if plan else "turned off"),
+                            "Settings", "other")
+                self.status.set(("Autopilot will run " + pdu_autopilot.PLANS[plan][0].lower() + ".") if plan
+                                else "Autopilot is off.")
+            else:
+                UpdateInfoDialog(self, "Autopilot", [("Why", f"Windows Task Scheduler didn't accept it: {msg}")],
+                                 [("Close", "primary", None)])
+            sp = getattr(self, "_settings_panel", None)
+            if sp is not None:
+                try:
+                    sp.redraw()
+                except tk.TclError:
+                    pass
+        threading.Thread(target=lambda: self.ui(lambda o=work(): done(o)), daemon=True).start()
+
+    def show_autopilot_report(self, force=False):
+        """The card saying what Autopilot did while you were away (once, the first time Orbit
+        opens after a run; force: again, from the palette)."""
+        rep = pdu_autopilot.load_report()
+        if not rep or (rep.get("seen") and not force):
+            if force:
+                UpdateInfoDialog(self, "Autopilot", [("Report", "Autopilot hasn't run yet. Turn it on in Settings.")],
+                                 [("Close", "primary", None)])
+            return
+        pdu_autopilot.mark_seen()
+        when = datetime.datetime.fromtimestamp(rep.get("t", time.time())).strftime("%A %d %B, %H:%M")
+        rows = [("When", when)] + pdu_autopilot.summary_lines(rep)
+        btns = []
+        if rep.get("updates") and len(rep.get("installed") or []) < len(rep["updates"]):
+            btns.append(("See updates", "primary", lambda: self.open_page_named("Programs")))
+        cr = rep.get("crash") or {}
+        if cr.get("score", 100) < 70:
+            btns.append(("Crash Detective", "outline" if btns else "primary", lambda: self.open_page_named("Crashes")))
+        UpdateInfoDialog(self, "While you were away", rows, btns + [("Close", "outline", None)])
+
+    def offer_undo(self, h):
+        """Show the Undo toast for a change just made."""
+        t = getattr(self, "_undo_toast", None)
+        if t is None:
+            t = self._undo_toast = UndoToast(self)
+        t.show(h)
+
+    def undo_last(self):
+        """Ctrl+Z (and the Orbit menu): undo the newest change that can be undone."""
+        h = next((x for x in reversed(load_history()) if x.get("undo") and not x.get("undone")
+                  and (x["undo"].get("type") != "restore")), None)
+        if h is None:
+            self.status.set("There's nothing to undo.")
+            UpdateInfoDialog(self, "Nothing to undo", [("Changes", "Nothing Orbit changed can be undone right now. "
+                                                                   "Activity History lists everything it did.")],
+                             [("Activity History", "outline", self.show_history), ("Close", "primary", None)])
+            return
+        label = UNDO_LABELS.get(str(h["undo"].get("type")), "Undo")
+        when = datetime.datetime.fromtimestamp(h["t"]).strftime("%d %B, %H:%M")
+        UpdateInfoDialog(self, "Undo the last change?", [("Change", h["title"]), ("When", when),
+                                                          ("Undo", label)],
+                         [("Undo", "primary", lambda: self.run_undo(h)), ("Cancel", "outline", None)])
+
+    def run_undo(self, h, then=None):
+        """Undo history entry h (off the UI thread where it can be); then(ok, msg) afterwards."""
+        if self.busy:
+            self.status.set("Wait until the current task finishes.")
+            return
+        u = h.get("undo") or {}
+
+        def finish(ok, msg):
+            if ok and u.get("type") != "restore":
+                mark_history_undone(h["t"])
+                _core.add_history(f"Undid: {h['title']}", msg if msg != "Done." else "", h["kind"])
+                self.log(f"[OK]     Undid: {h['title']}")
+                self.status.set(f"Undid: {h['title']}" + (f" ({msg})" if msg and msg != "Done." else ""))
+                self.after_undo(u)
+                for tab in getattr(self, "tool_tabs", []):
+                    if tab.result is not None and not tab.scanning and type(tab).__name__ in (
+                            "InstallersTab", "PurgeTab", "AnalyzeTab"):
+                        tab.start_scan()
+                        break
+            elif not ok:
+                self.log(f"[FAILED] Undo of '{h['title']}': {msg}")
+                UpdateInfoDialog(self, "Couldn't undo it", [("Change", h["title"]), ("Why", msg or "Unknown")],
+                                 [("Close", "primary", None)])
+            if then:
+                then(ok, msg)
+        if u.get("type") in ("unskip", "power", "restore"):
+            finish(*self.undo_on_page(u))
+            return
+
+        def work():
+            try:
+                ok, msg = undo_history_worker(h)
+            except Exception as exc:
+                ok, msg = False, str(exc)
+            self.ui(lambda: finish(ok, msg))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _hint_motion(self, e):
+        w = e.widget
+        if isinstance(w, str):
+            return
+        text = None
+        try:
+            f = getattr(w, "hint_at", None)
+            if f is not None:
+                text = f(e.x, e.y)
+            else:
+                text = getattr(w, "_hint", None)
+                if text is None and isinstance(w, ttk.Label) and str(w.cget("style")) == "Link.TLabel":
+                    text = button_hint(str(w.cget("text")))
+        except (tk.TclError, AttributeError, TypeError):
+            text = None
+        HintTip.point(w, text, e.x_root, e.y_root)
+
+    def _hint_leave(self, e):
+        if not isinstance(e.widget, str) and HintTip.want and HintTip.want[0] is e.widget:
+            HintTip.point(e.widget, None)
+
+    def _key_undo(self, e=None):
+        w = self.focus_get()
+        if isinstance(w, (tk.Entry, tk.Text, ttk.Entry)):
+            return None                                  # (the text box's own undo)
+        self.undo_last()
+        return "break"
 
     def undo_on_page(self, u):
         """Undo kinds that go through an app page. Returns (ok, message)."""
@@ -32191,6 +34183,7 @@ class App(tk.Tk):
             self.report_error("saving dashboard results", *sys.exc_info())
 
     def _dash_record(self, key, data):
+        self._health_at = 0                     # (the Welcome orbit re-reads its health)
         data["at"] = time.time()
         dash = self.settings.setdefault("dash", {})
         res = dash.setdefault("res", {})
@@ -32227,6 +34220,7 @@ class App(tk.Tk):
     BARLESS_PAGES = ("Drivers", "Programs", "Python", "Node.js", ".NET", "VC++", "Cleanup", "Uninstaller")
     NO_PROGRESS_PAGES = ("Welcome", "Settings", "Monitor", "Status", "Shutdown Scheduler",
                          "Analyze", "Purge", "Installers", "Maintenance", "Registry",   # their planet screens show it
+                         "Crashes", "Boot", "Privacy", "Health", "Move", "Orbit",
                          "Startup Apps",                 # its scan orb shows the progress
                          "Dashboard")                    # its header line says what Check everything is doing
 
@@ -32938,13 +34932,19 @@ PLANET_POEMS = {
     "registry": "Saturn sweeps its rings of stray debris;\nonly what belongs keeps turning free.",
     "shutdown": "The moon keeps watch across the night;\nat the hour you choose, it dims the light.",
     "status": "One steady light that never sleeps;\nit shows the pulse your PC keeps.",
+    "crashes": "Beneath the sulphur, fires break through;\nfollow the smoke and find what's true.",
+    "boot": "Under the ice the ocean wakes;\ncount each second the morning takes.",
+    "privacy": "The largest moon keeps every trace;\nsee who looked out, and from which place.",
+    "health": "The oldest face, worn but whole;\nread every scar and know its toll.",
+    "move": "One face in shadow, one in light;\ncarry your world from old to bright.",
 }
 SCAN_TITLES = {   # design three: the line under the planet while a page works
     "cleanup": "Looking for clutter", "drivers": "Checking your drivers", "uninstall": "Reading your programs",
     "startup": "Checking startup apps", "programs": "Looking for updates", "python": "Checking Python",
     "node": "Checking Node.js", "dotnet": "Checking .NET", "vcredist": "Checking Visual C++", "analyze": "Measuring your drive",
     "purge": "Finding project leftovers", "installers": "Finding old installers", "maintenance": "Running maintenance",
-    "registry": "Reading the registry",
+    "registry": "Reading the registry", "crashes": "Gathering the evidence", "boot": "Reading your boots",
+    "privacy": "Reading Windows' records", "health": "Reading health counters", "move": "Packing your apps",
 }
 CleanerScanOrb.PKEY, DriverScanOrb.PKEY, StartupScanOrb.PKEY, UninstallScanOrb.PKEY = (
     "cleanup", "drivers", "startup", "uninstall")
@@ -33031,6 +35031,15 @@ def main():
     install_crash_handlers()
     enable_dpi_awareness()
     load_embedded_fonts()
+    if pdu_autopilot.ARG in sys.argv[1:]:       # started by the Autopilot task: no window at all
+        if app_window_open():
+            return                               # (Orbit is open: you're here, not away)
+        try:
+            s = load_settings()
+            pdu_autopilot.run(install_updates=bool(s.get("autopilot_updates")), log=lambda _l: None)
+        except Exception:
+            write_crash_log("autopilot", traceback.format_exc())
+        return
     scheduled = CHECK_ARG in sys.argv[1:]       # started by the automatic-check task
     if scheduled and app_window_open():
         return                                   # the app is already open: leave it be
