@@ -18,6 +18,21 @@ if (-not (Test-Path $nuget)) {
 & $nuget restore packages.config -PackagesDirectory packages -NonInteractive -Verbosity quiet
 if ($LASTEXITCODE -ne 0) { throw 'NuGet restore failed' }
 
+# 1b. The Python-parity cases (made by the Python app's own code: tools\parity\gen_parity.py), when
+#     missing or older than the generator or pdu_core.py. Needs Python 3.14 (py -3.14).
+$cases = Join-Path $PSScriptRoot 'Orbit.Tests\parity\cases.json'
+$sources = @((Join-Path $PSScriptRoot 'tools\parity\gen_parity.py'), (Join-Path $PSScriptRoot '..\pdu_core.py'))
+$stale = -not (Test-Path $cases)
+if (-not $stale) {
+    $made = (Get-Item $cases).LastWriteTimeUtc
+    $stale = ($sources | Where-Object { (Get-Item $_).LastWriteTimeUtc -gt $made }).Count -gt 0
+}
+if ($stale -and -not $NoTests) {
+    Write-Host 'Generating the Python parity cases...'
+    & py -3.14 (Join-Path $PSScriptRoot 'tools\parity\gen_parity.py')
+    if ($LASTEXITCODE -ne 0) { throw 'gen_parity.py failed (is Python 3.14 installed?)' }
+}
+
 # 2. MSBuild from Visual Studio 2026
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1

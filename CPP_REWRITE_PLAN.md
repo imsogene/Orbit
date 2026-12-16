@@ -70,7 +70,7 @@ native/
 | # | Phase | Done when |
 |---|---|---|
 | 0 ✅ | Toolchain and empty app (commit d571dc4) | `build.ps1` builds a WinUI 3 window that runs as admin; a test project runs |
-| 1 | Core foundations | settings/history read and written exactly like Python (round-trip tests on your real files, copied); crash log; command runner; winget table parser |
+| 1 ✅ | Core foundations | settings/history read and written exactly like Python (round-trip tests on your real files, copied); crash log; command runner; winget table parser |
 | 2 ✅ | **3D planet renderer** (Orbit.Render; done before phase 1) | every planet and moon renders in a test window at the screen's refresh rate; screenshots sent to you before going on |
 | 3 | App shell | window, sidebar, theme, palette, tooltips, undo toast, tray icon, single instance, Settings, About |
 | 4 | Clean | Cleanup, Purge, Installers |
@@ -108,6 +108,24 @@ native/
 - Not done yet (later phases): recovering if the graphics driver resets (drawing stops and the
   reason is kept, the app keeps running); the black hole for the Orbit view; the zoom into the Moon
   on Shutdown.
+
+## Phase 1 results (16 Dec 2026)
+
+- `Orbit.Core`: settings (load/save), activity history, crash log + crash handlers, running programs
+  (`run_cmd`, `list2cmdline`, output decoding), winget table parsing, version keys, `make_row`.
+- Text is handled exactly as Python 3.14 does: lengths in code points, Python's Unicode whitespace,
+  line breaks and digits (tables generated from Python itself: `tools/parity/gen_unicode_tables.py`),
+  UTF-8 errors replaced the same way, Python's `str()`, `repr()` and float formatting, and JSON
+  written byte for byte as `json.dumps` writes it. JSON: nlohmann/json 3.11.3 (`third_party`).
+- **Parity:** `tools/parity/gen_parity.py` runs the Python app's own functions on hand-picked edge
+  cases and thousands of seeded random ones; the C++ results must be identical (values, types, key
+  order, text). 14,682 cases, 0 differences. `build.ps1` regenerates them when `pdu_core.py` changes.
+- **Live check** (`tools/parity/check_live.py`, read only): on this PC's own settings.json,
+  history.json, `winget upgrade` and `winget list` (792 rows), the port and Python give identical results.
+- Known differences, on purpose: a `check_plan` that is a list or object crashes Python's
+  load_settings, the port ignores it; NaN/Infinity values and integers past 64 bits aren't kept
+  inside "ignore" values or history undo data; JSON text with lone surrogate escapes is read as
+  unreadable (defaults), where Python accepts it.
 
 ## Known trade-offs
 

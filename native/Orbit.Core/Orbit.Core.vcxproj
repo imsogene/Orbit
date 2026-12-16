@@ -27,6 +27,7 @@
   <ItemDefinitionGroup>
     <ClCompile>
       <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalOptions>%(AdditionalOptions) /bigobj</AdditionalOptions>
       <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
   </ItemDefinitionGroup>
@@ -38,9 +39,24 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="include\orbit\app_info.h" />
+    <ClInclude Include="include\orbit\crash_log.h" />
+    <ClInclude Include="include\orbit\history.h" />
+    <ClInclude Include="include\orbit\json.h" />
+    <ClInclude Include="include\orbit\process.h" />
+    <ClInclude Include="include\orbit\pytext.h" />
+    <ClInclude Include="include\orbit\settings.h" />
+    <ClInclude Include="include\orbit\winget.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\app_info.cpp" />
+    <ClCompile Include="src\crash_log.cpp" />
+    <ClCompile Include="src\history.cpp" />
+    <ClCompile Include="src\json.cpp" />
+    <ClCompile Include="src\process.cpp" />
+    <ClCompile Include="src\pytext.cpp" />
+    <ClCompile Include="src\settings.cpp" />
+    <ClCompile Include="src\winget.cpp" />
+    <None Include="src\py_unicode_tables.inc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

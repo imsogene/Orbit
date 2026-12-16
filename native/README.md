@@ -22,12 +22,17 @@ Needs Visual Studio 2026 with **Desktop development with C++** and **WinUI appli
 | Project | What it is |
 |---|---|
 | `Orbit.Core` | static library: every scan and action, no UI |
-| `Orbit.Tests` | console test runner for Orbit.Core (exit code = number of failures) |
+| `Orbit.Tests` | console test runner (exit code = number of failures): unit tests, renderer tests, and Python-parity tests |
 | `Orbit.Render` | Direct3D 11 renderer: the 3D planets (HLSL shaders compiled at build time) |
 | `Orbit.App` | the WinUI 3 window (C++/WinRT) |
 
 The planet textures are in `assets/maps` (made by `py -3.14 tools/prepare_maps.py` from `../webui/maps`;
 credits in `../webui/maps/README.txt`). They're copied to `Assets\Maps` next to `Orbit.exe`.
+
+**Python parity.** `Orbit.Tests/parity/cases.json` (not committed) holds inputs and the Python app's
+own results for them; `build.ps1` regenerates it with `py -3.14 tools/parity/gen_parity.py` when
+missing or when `pdu_core.py` or the generator changed. `py -3.14 tools/parity/check_live.py` compares
+the two on this PC's real settings, history and winget output (read only).
 
 Set `ORBIT_RENDER_OUT` to a folder before running the tests to save a picture of every planet there
 and print the GPU time per frame.
@@ -36,6 +41,11 @@ and print the GPU time per frame.
 
 - **Release** `Orbit.exe` requires administrator (`uac_admin.manifest`), like the Python app.
 - **Debug** runs as the user (`uac_user.manifest`), so it can be started and tested without an admin prompt.
+
+## Third-party code
+
+- nlohmann/json 3.11.3 (`third_party/nlohmann/json.hpp`, MIT licence in `LICENSE.MIT`), from the
+  project's GitHub release; SHA-256 `9bea4c8066ef4a1c206b2be5a36302f8926f7fdc6087af5d20b417d0cf103ea6`.
 
 ## Package versions
 

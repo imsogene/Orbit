@@ -27,6 +27,7 @@
   <ItemDefinitionGroup>
     <ClCompile>
       <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalOptions>%(AdditionalOptions) /bigobj</AdditionalOptions>
       <AdditionalIncludeDirectories>$(OrbitRoot)Orbit.Core\include;$(OrbitRoot)Orbit.Render\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
@@ -46,6 +47,9 @@
     <ClCompile Include="main.cpp" />
     <ClCompile Include="app_info_tests.cpp" />
     <ClCompile Include="render_tests.cpp" />
+    <ClCompile Include="parity_tests.cpp" />
+    <ClCompile Include="core_tests.cpp" />
+    <ClCompile Include="tool_modes.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Orbit.Core\Orbit.Core.vcxproj">

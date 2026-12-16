@@ -1,6 +1,12 @@
 #include "test.h"
 
-int main() {
+int run_tool_mode(int argc, wchar_t** argv, bool& handled);
+
+int wmain(int argc, wchar_t** argv) {
+    bool handled = false;
+    const int tool = run_tool_mode(argc, argv, handled);
+    if (handled) return tool;
+
     int ran = 0;
     for (auto& t : orbit_test::registry()) {
         const int before = orbit_test::failures();
