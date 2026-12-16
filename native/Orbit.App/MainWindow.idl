@@ -1,0 +1,9 @@
+namespace Orbit
+{
+    [default_interface]
+    runtimeclass MainWindow : Microsoft.UI.Xaml.Window
+    {
+        MainWindow();
+        String VersionText{ get; };
+    }
+}

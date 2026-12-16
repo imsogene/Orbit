@@ -1,0 +1,12 @@
+# NuGet packages and nuget.exe are downloaded by build.ps1
+packages/
+tools/nuget.exe
+# build output
+bin/
+obj/
+x64/
+ARM64/
+Generated Files/
+.vs/
+*.user
+*.aps

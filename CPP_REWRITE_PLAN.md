@@ -1,0 +1,101 @@
+# Orbit in C++ and WinUI 3: the rewrite plan
+
+Decided on 16 Dec 2026:
+- **Rollout:** page by page. The Python app (2.0, commit 336deff) stays the version you ship until the C++
+  app matches it.
+- **Packaging:** an unpackaged `Orbit.exe` with the Windows App SDK bundled beside it, running as administrator.
+- **Toolchain:** Visual Studio Community 2026 with the C++ desktop and WinUI workloads.
+
+## What gets rewritten (about 42,000 lines of Python)
+
+| Python | Becomes | What it does |
+|---|---|---|
+| `pdu_core.py` (5.1k) | `Orbit.Core` (C++20 static library, no UI) | drivers, winget, cleanup, junk, uninstall + leftovers, startup apps, history/undo, settings, schedules, maintenance |
+| `pdu_insights.py`, `pdu_autopilot.py`, `pdu_move.py` | `Orbit.Core` | crashes, boot, privacy, health; Autopilot; Move to a new PC |
+| `pdu_registry.py` (1.2k) | `Orbit.Core` | registry scan, backup, fix, roll back |
+| `driver_updater.py` (35k) | `Orbit.App` (WinUI 3, C++/WinRT, XAML) | the window, every page, tray, palette, tooltips, undo toast |
+| GDI+ drawn planets, `pdu_maps.py`, `pdu_art.py` | `Orbit.Render` (Direct3D 11 in a `SwapChainPanel`) | **real 3D planets** |
+
+## How it's built
+
+```
+native/
+  Orbit.sln
+  Orbit.Core/     C++20 library: every scan and action, no UI. Unit-tested.
+  Orbit.Render/   Direct3D 11 planet renderer with HLSL shaders
+  Orbit.App/      WinUI 3 app (unpackaged, self-contained, requireAdministrator manifest)
+  Orbit.Tests/    unit tests + parity tests against the Python version
+  assets/maps/    planet textures (from webui/maps, the same NASA/JPL sources)
+  build.ps1       one command builds and tests everything from the command line
+```
+
+- **Native Windows APIs instead of PowerShell where Windows has one.** Event logs through `EvtQuery`
+  (crashes, boot), Task Scheduler through `ITaskService` (Autopilot, shutdown, startup delays, checks), the
+  registry directly, devices and drivers through SetupAPI/CfgMgr32 and WMI over COM, driver updates through the
+  Windows Update Agent, the Recycle Bin through `SHQueryRecycleBin`/`IFileOperation`, downloads through WinHTTP.
+  This is where most of the speed comes from. Today each PowerShell call costs 0.3–1 s just to start.
+  winget stays a separate program (it has no supported C++ API for installs), and its table output is parsed.
+- **Scans run on background threads** (`std::jthread` / WinRT async) and stream results to the page, so the
+  UI thread only lays out and animates.
+- **Same data on disk:** `%APPDATA%\ProDriverUpdater\settings.json`, `history.json`, `Backups\`, and the
+  Task Scheduler folder `\PRO Driver Updater\` keep their names and formats. Someone moving from the Python
+  app keeps their settings, history, undo, schedules and Autopilot.
+
+## The 3D planets (Orbit.Render)
+
+- A sphere mesh lit by a light source (the sun's direction), using the equirectangular texture maps already in
+  `webui/maps` (NASA/JPL), at up to 4K where the source has it.
+- Shaders: day/night terminator, specular glint on oceans (Earth's specular map), normal mapping (Earth's
+  normal map), night lights on the dark side, a separate cloud layer that drifts, and an atmosphere rim glow
+  (Fresnel) per planet (Earth blue, Venus amber, Mars thin red, gas giants soft).
+- Saturn's rings from `saturn_ring_alpha_2k.png` as a lit, see-through disc that casts its shadow on the
+  planet and is shadowed by it. The Sun is self-lit with a corona and limb darkening. The black hole is drawn
+  with a lensing shader (bent starfield and a glowing disc). Starfield in the background.
+- Spin, tilt, the zoom into the moon on Shutdown, dimming and fades are camera and shader parameters, so they
+  stay smooth at the screen's refresh rate (60/120/144 Hz). 4× MSAA plus mipmapped textures keep edges sharp.
+- When Windows animations are off, planets render once, still.
+- If Direct3D can't start (very old GPU or a remote session), it falls back to the WARP software renderer. The
+  planets still show, just slower.
+
+## The look (WinUI 3)
+
+- Fluent design: Mica window, `NavigationView` sidebar with the same sections (Clean, Apps, Drivers, Optimize,
+  Insights, Status), the section's planet behind each page, light/dark following Windows, accent colours.
+- Kept from 2.0: tooltips on every button, animated icons (spin on refresh, turn on close), a close button
+  on every results page, the undo toast plus Ctrl+Z, Ctrl+K palette, Orbit menu, Registry summary sidebar,
+  the poem after arming Shutdown, the Orbit view.
+
+## Phases (each one ends built, run, screenshotted, and checked before the next starts)
+
+| # | Phase | Done when |
+|---|---|---|
+| 0 | Toolchain and empty app | `build.ps1` builds a WinUI 3 window that runs as admin; a test project runs |
+| 1 | Core foundations | settings/history read and written exactly like Python (round-trip tests on your real files, copied); crash log; command runner; winget table parser |
+| 2 | **3D planet renderer** | every planet and moon renders in a test window at the screen's refresh rate; screenshots sent to you before going on |
+| 3 | App shell | window, sidebar, theme, palette, tooltips, undo toast, tray icon, single instance, Settings, About |
+| 4 | Clean | Cleanup, Purge, Installers |
+| 5 | Apps | Uninstaller (+ leftovers), Updates (programs, Python, Node, .NET, VC++), Startup, Move |
+| 6 | Drivers | scan, Intel/NVIDIA/AMD, Windows Update drivers, backup, roll back, restore points |
+| 7 | Optimize | Analyze, Registry, Maintenance, Shutdown Scheduler |
+| 8 | Insights | Crashes, Boot, Privacy, Health |
+| 9 | Status and the rest | Monitor (live graphs, temperatures), dashboard, health score, alerts, Orbit view, Welcome |
+| 10 | Background and release | `--autopilot`, `--scheduled-check`, self-update from GitHub, `release.ps1`; switch over |
+
+## How mistakes are caught
+
+- **Parity tests:** for every scan, the C++ code and the Python code run on the same input (saved winget
+  output, saved event logs, a scratch folder of junk, a copied registry hive, saved settings), and the results
+  must match. A difference is a bug in one of them, and it's investigated before moving on.
+- **Nothing real gets changed by a test:** no shutdowns, installs, updates, registry fixes or profile
+  changes. Those calls are faked in tests, as they are today.
+- Every phase: warnings-as-errors build (`/W4 /WX`), the unit tests, a run of the app, screenshots in dark
+  and light at 100% and 150% scaling, and a frame-time check on the planets.
+- Destructive actions (registry fix, uninstall, driver install, delete) keep the same backups, Recycle Bin and
+  undo as 2.0, and are ported line by line from the Python code.
+
+## Known trade-offs
+
+- The download gets bigger: about 40–60 MB for the Windows App SDK runtime plus the textures. The
+  textures are kept as compressed JPG/PNG files.
+- Native code is less often flagged by antivirus than PyInstaller builds, but an unsigned exe can still
+  trigger SmartScreen. Code signing is still the real fix.
