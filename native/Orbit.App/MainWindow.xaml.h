@@ -135,7 +135,7 @@ namespace winrt::Orbit::implementation
         void RunUndo(::orbit::Json entry);
         void UndoFinished(::orbit::Json entry, bool ok, std::string msg);
 
-        std::array<Tool, 7> m_tools;           // Cleanup, Purge, Installers, Uninstaller, Updates, Startup, Move
+        std::array<Tool, 8> m_tools;           // Cleanup, Purge, Installers, Uninstaller, Updates, Startup, Move, Drivers
         std::map<std::int64_t, winrt::Microsoft::UI::Xaml::Media::ImageSource> m_iconCache;   // the list's icons
         size_t m_iconPage = SIZE_MAX;
         size_t m_busyPage = SIZE_MAX;          // the page whose scan or action is running

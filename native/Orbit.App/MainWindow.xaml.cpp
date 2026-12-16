@@ -757,6 +757,7 @@ namespace winrt::Orbit::implementation
         m_tools[4].model = ::orbit::app::make_updates();
         m_tools[5].model = ::orbit::app::make_startup();
         m_tools[6].model = ::orbit::app::make_move(m_settings, [this] { SaveSettings(); });
+        m_tools[7].model = ::orbit::app::make_drivers(m_settings);
         m_listItems = single_threaded_observable_vector<IInspectable>();
         ResultsList().ItemsSource(m_listItems);
         m_undoTimer = m_dispatcher.CreateTimer();
@@ -780,6 +781,7 @@ namespace winrt::Orbit::implementation
         if (key == L"Programs") return &m_tools[4];
         if (key == L"Startup Apps") return &m_tools[5];
         if (key == L"Move") return &m_tools[6];
+        if (key == L"Drivers") return &m_tools[7];
         return nullptr;
     }
 

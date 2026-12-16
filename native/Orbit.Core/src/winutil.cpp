@@ -72,6 +72,45 @@ std::string sha1_hex(const std::string& bytes) {
     return out;
 }
 
+std::string file_hash_hex(const std::wstring& path, const wchar_t* algorithm) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return {};
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE h = nullptr;
+    std::vector<unsigned char> digest;
+    bool ok = false;
+    if (BCryptOpenAlgorithmProvider(&alg, algorithm, nullptr, 0) == 0) {
+        DWORD len = 0, got = 0;
+        BCryptGetProperty(alg, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&len), sizeof len, &got, 0);
+        digest.resize(len);
+        if (len && BCryptCreateHash(alg, &h, nullptr, 0, nullptr, 0, 0) == 0) {
+            std::vector<unsigned char> buf(1 << 20);
+            DWORD n = 0;
+            ok = true;
+            for (;;) {
+                if (!ReadFile(f, buf.data(), static_cast<DWORD>(buf.size()), &n, nullptr)) {
+                    ok = false;
+                    break;
+                }
+                if (!n) break;
+                BCryptHashData(h, buf.data(), n, 0);
+            }
+            BCryptFinishHash(h, digest.data(), len, 0);
+            BCryptDestroyHash(h);
+        }
+        BCryptCloseAlgorithmProvider(alg, 0);
+    }
+    CloseHandle(f);
+    if (!ok) return {};
+    static const char* hex = "0123456789abcdef";
+    std::string out;
+    for (unsigned char c : digest) {
+        out += hex[c >> 4];
+        out += hex[c & 15];
+    }
+    return out;
+}
+
 std::wstring reg_path(const std::wstring& hive, const std::wstring& sub, const std::wstring& prefix) {
     if (prefix.empty()) return hive + L"\\" + sub;
     return L"HKCU\\" + prefix + (hive == L"HKLM" ? L"\\HKLM\\" : L"\\") + sub;

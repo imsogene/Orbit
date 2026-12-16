@@ -52,6 +52,7 @@
     <ClCompile Include="format_tests.cpp" />
     <ClCompile Include="clean_engine_tests.cpp" />
     <ClCompile Include="apps_tests.cpp" />
+    <ClCompile Include="drivers_tests.cpp" />
     <ClCompile Include="tool_modes.cpp" />
   </ItemGroup>
   <ItemGroup>

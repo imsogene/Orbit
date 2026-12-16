@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <winhttp.h>
 
+#include <cwchar>
 #include <mutex>
 
 #pragma comment(lib, "winhttp.lib")
@@ -46,11 +47,11 @@ void set_fetcher(Fetcher f) {
     g_fetch = std::move(f);
 }
 
-std::string get(const std::string& url, const std::vector<std::string>& headers, std::chrono::milliseconds timeout) {
-    {
-        std::lock_guard lock(g_mu);
-        if (g_fetch) return g_fetch(url);
-    }
+namespace {
+
+// One GET: body bytes go to sink(data, n) as they come; total is the Content-Length (0 when unknown).
+void request(const std::string& url, const std::vector<std::string>& headers, std::chrono::milliseconds timeout,
+             const std::function<void(const char*, size_t, std::uint64_t)>& sink, const std::atomic<bool>* cancel) {
     std::wstring wurl = widen(url);
     URL_COMPONENTS uc{};
     uc.dwStructSize = sizeof uc;
@@ -94,19 +95,71 @@ std::string get(const std::string& url, const std::vector<std::string>& headers,
                         &status, &len, WINHTTP_NO_HEADER_INDEX);
     if (status != 200)
         throw Error("HTTP Error " + std::to_string(status) + " from " + url, static_cast<int>(status));
-    std::string body;
+    wchar_t clen[32]{};
+    DWORD clen_size = sizeof clen;
+    std::uint64_t total = 0;
+    if (WinHttpQueryHeaders(req.h, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, clen, &clen_size,
+                            WINHTTP_NO_HEADER_INDEX))
+        total = std::wcstoull(clen, nullptr, 10);
+    std::string chunk;
     for (;;) {
+        if (cancel && cancel->load()) throw Error("Stopped", 0);
         DWORD avail = 0;
         if (!WinHttpQueryDataAvailable(req.h, &avail)) fail("the download from " + url + " broke off");
         if (avail == 0) break;
-        size_t at = body.size();
-        body.resize(at + avail);
+        chunk.resize(avail);
         DWORD got = 0;
-        if (!WinHttpReadData(req.h, body.data() + at, avail, &got)) fail("the download from " + url + " broke off");
-        body.resize(at + got);
-        if (body.size() > (64u << 20)) throw Error("the answer from " + url + " is too large", 0);
+        if (!WinHttpReadData(req.h, chunk.data(), avail, &got)) fail("the download from " + url + " broke off");
+        sink(chunk.data(), got, total);
     }
+}
+
+}  // namespace
+
+std::string get(const std::string& url, const std::vector<std::string>& headers, std::chrono::milliseconds timeout) {
+    {
+        std::lock_guard lock(g_mu);
+        if (g_fetch) return g_fetch(url);
+    }
+    std::string body;
+    request(url, headers, timeout, [&](const char* p, size_t n, std::uint64_t) {
+        body.append(p, n);
+        if (body.size() > (64u << 20)) throw Error("the answer from " + url + " is too large", 0);
+    }, nullptr);
     return body;
+}
+
+void download(const std::string& url, const std::wstring& file, const std::vector<std::string>& headers,
+              const std::function<void(std::uint64_t, std::uint64_t)>& progress, const std::atomic<bool>* cancel,
+              std::chrono::milliseconds timeout) {
+    Fetcher fake;
+    {
+        std::lock_guard lock(g_mu);
+        fake = g_fetch;
+    }
+    HANDLE h = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) fail("couldn't create the download file");
+    std::uint64_t done = 0;
+    auto put = [&](const char* p, size_t n, std::uint64_t total) {
+        DWORD wrote = 0;
+        if (!WriteFile(h, p, static_cast<DWORD>(n), &wrote, nullptr) || wrote != n) fail("couldn't write the download");
+        done += n;
+        if (progress) progress(done, total);
+    };
+    try {
+        if (fake) {
+            if (cancel && cancel->load()) throw Error("Stopped", 0);
+            std::string body = fake(url);
+            put(body.data(), body.size(), body.size());
+        } else {
+            request(url, headers, timeout, put, cancel);
+        }
+    } catch (...) {
+        CloseHandle(h);
+        DeleteFileW(file.c_str());
+        throw;
+    }
+    CloseHandle(h);
 }
 
 Json get_json(const std::vector<std::string>& urls, std::chrono::milliseconds timeout) {

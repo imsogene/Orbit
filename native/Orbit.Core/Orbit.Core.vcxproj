@@ -71,6 +71,9 @@
     <ClInclude Include="include\orbit\tasks.h" />
     <ClInclude Include="include\orbit\updates.h" />
     <ClInclude Include="include\orbit\move.h" />
+    <ClInclude Include="include\orbit\zip.h" />
+    <ClInclude Include="include\orbit\drivers.h" />
+    <ClInclude Include="src\drivers_internal.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\app_info.cpp" />
@@ -98,6 +101,9 @@
     <ClCompile Include="src\tasks.cpp" />
     <ClCompile Include="src\updates.cpp" />
     <ClCompile Include="src\move.cpp" />
+    <ClCompile Include="src\zip.cpp" />
+    <ClCompile Include="src\drivers.cpp" />
+    <ClCompile Include="src\driver_vendors.cpp" />
     <None Include="src\py_unicode_tables.inc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

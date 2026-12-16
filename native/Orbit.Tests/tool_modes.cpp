@@ -24,6 +24,9 @@
 #include "orbit/startup.h"
 #include "orbit/uninstall.h"
 #include "orbit/updates.h"
+#include "orbit/drivers.h"
+#include "orbit/zip.h"
+#include "orbit/winutil.h"
 
 namespace {
 
@@ -67,7 +70,7 @@ int run_tool_mode(int argc, wchar_t** argv, bool& handled) {
     const bool no_args = mode == L"--temp-roots" || mode == L"--programs" || mode == L"--purge-roots" ||
                          mode == L"--installers" || mode == L"--purge" || mode == L"--clean-scan-times" ||
                          mode == L"--winget-list" || mode == L"--startup" ||
-                         mode == L"--uninstall-list";
+                         mode == L"--uninstall-list" || mode == L"--drivers-installed" || mode == L"--drivers-scan";
     if (!no_args && argc < 3) return 0;
     std::string out;
     if (mode == L"--load-settings") {
@@ -199,6 +202,53 @@ int run_tool_mode(int argc, wchar_t** argv, bool& handled) {
         }
         r["ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
         out = r.dump();
+    } else if (mode == L"--drivers-installed") {   // read-only: every device and its driver (SetupAPI), timed
+        const auto t0 = std::chrono::steady_clock::now();
+        orbit::Json d = orbit::drivers::installed();
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        out = orbit::Json({{"devices", d}, {"ms", ms}}).dump(1);
+    } else if (mode == L"--drivers-scan") {   // read-only: the whole scan (Windows Update search, the makers' sites), timed
+        const auto t0 = std::chrono::steady_clock::now();
+        std::atomic<bool> cancel{false};
+        orbit::Json r = orbit::drivers::scan(
+            [&](const std::string& k, const std::string& t, const std::string& kind) {
+                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+                fprintf(stderr, "[%6lld ms] step %s: %s (%s)\n", static_cast<long long>(ms), k.c_str(), t.c_str(), kind.c_str());
+            },
+            &cancel, [](const std::string& line) { fprintf(stderr, "  %s\n", line.c_str()); });
+        r["ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        r.erase("installed");
+        out = r.dump(1);
+    } else if (mode == L"--drivers-parity") {   // <file>: fake devices, catalog, versions -> the pure functions (parity)
+        std::ifstream f(argv[2], std::ios::binary);
+        const orbit::Json in = orbit::Json::parse(std::string((std::istreambuf_iterator<char>(f)), {}));
+        namespace dr = orbit::drivers;
+        orbit::Json r;
+        r["intel"] = dr::intel_catalog_updates(in["installed"], in["catalog"], in["win11"].get<bool>());
+        for (auto& x : r["intel"]) x.erase("device_id");
+        try { r["wifi"] = dr::intel_latest_wifi(in["catalog"]); } catch (const std::exception& e) { r["wifi"] = std::string("error: ") + e.what(); }
+        auto names = [](const orbit::Json& list) { orbit::Json n = orbit::Json::array(); for (auto& d : list) n.push_back(d["DeviceName"]); return n; };
+        r["intel_wifi"] = names(dr::find_intel_wifi(in["installed"]));
+        r["nvidia_gpus"] = names(dr::find_nvidia_gpus(in["installed"]));
+        r["amd_gpus"] = names(dr::find_amd_gpus(in["installed"]));
+        r["nvidia_versions"] = orbit::Json::array();
+        r["full"] = orbit::Json::array();
+        r["v3"] = orbit::Json::array();
+        for (auto& v : in["versions"]) {
+            r["nvidia_versions"].push_back(dr::nvidia_version(v.get<std::string>()));
+            r["full"].push_back(dr::full_version(v.get<std::string>()));
+            r["v3"].push_back(dr::version3(v.get<std::string>()));
+        }
+        r["kinds"] = orbit::Json::array();
+        for (auto& k : in["klasses"]) r["kinds"].push_back(dr::driver_kind(k.get<std::string>()));
+        out = r.dump();
+    } else if (mode == L"--unzip" && argc >= 4) {   // <zip> <entry>: "<sha1 of its bytes> <size>" (parity with zipfile)
+        std::ifstream f(argv[2], std::ios::binary);
+        const std::string raw((std::istreambuf_iterator<char>(f)), {});
+        const auto t0 = std::chrono::steady_clock::now();
+        const std::string bytes = orbit::zip::read(raw, orbit::fs::utf8(argv[3]));
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        out = orbit::win::sha1_hex(bytes) + " " + std::to_string(bytes.size()) + " " + std::to_string(ms) + "ms";
     } else if (mode == L"--temp-roots") {
         orbit::Json r = orbit::Json::array();
         for (const auto& p : orbit::cleaner::temp_roots()) r.push_back(orbit::fs::utf8(p));

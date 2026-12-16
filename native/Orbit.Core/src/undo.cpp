@@ -1,5 +1,7 @@
 #include "orbit/undo.h"
 
+#include "orbit/drivers.h"
+
 #include "orbit/cleaner.h"
 #include "orbit/fs.h"
 #include "orbit/process.h"
@@ -26,6 +28,7 @@ std::string undo_label(const std::string& kind) {
         {"restore", "Open System Restore"},
         {"driver", "Roll back the driver"},
         {"task", "Put the task back"},
+        {"wu_hide", "Offer it again"},
     };
     for (const auto& [k, v] : labels)
         if (kind == k) return v;
@@ -34,7 +37,7 @@ std::string undo_label(const std::string& kind) {
 
 bool undo_supported(const std::string& kind) {
     return kind == "recycle" || kind == "recycle_many" || kind == "reg" || kind == "startup" || kind == "delay" ||
-           kind == "task";
+           kind == "task" || kind == "driver" || kind == "wu_hide";
 }
 
 namespace {
@@ -111,6 +114,23 @@ std::pair<bool, std::string> undo_history_worker(const Json& h) {
         } catch (const std::exception& ex) {
             return {false, std::string(ex.what()) == "admin" ? "That needs administrator rights." : ex.what()};
         }
+    }
+    if (kind == "driver") {   // drivers replaced after a backup: put the old ones back (Device Manager's Roll Back)
+        return drivers::rollback_drivers(u.contains("backups") ? u["backups"] : Json::array());
+    }
+    if (kind == "wu_hide") {   // updates hidden in Windows Update: offer them again
+        int back = 0;
+        std::string why;
+        for (const auto& id : u.contains("ids") && u["ids"].is_array() ? u["ids"] : Json::array()) {
+            try {
+                drivers::wu().set_hidden(str_of(id), false);
+                ++back;
+            } catch (const std::exception& ex) {
+                if (why.empty()) why = std::string(ex.what()) == "admin" ? "That needs administrator rights." : ex.what();
+            }
+        }
+        if (!back) return {false, why.empty() ? "Nothing to offer again." : why};
+        return {true, "Windows Update offers " + std::to_string(back) + " update" + (back != 1 ? "s" : "") + " again."};
     }
     return {false, "This change can't be undone from here."};
 }

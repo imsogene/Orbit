@@ -75,7 +75,7 @@ native/
 | 3 ✅ | App shell | window, sidebar, theme, palette, tooltips, undo toast, tray icon, single instance, Settings, About |
 | 4 ✅ | Clean | Cleanup, Purge, Installers |
 | 5 ✅ | Apps | Uninstaller (+ leftovers), Updates (programs, Python, Node, .NET, VC++), Startup, Move |
-| 6 | Drivers | scan, Intel/NVIDIA/AMD, Windows Update drivers, backup, roll back, restore points |
+| 6 ✅ | Drivers | scan, Intel/NVIDIA/AMD, Windows Update drivers, backup, roll back, restore points |
 | 7 | Optimize | Analyze, Registry, Maintenance, Shutdown Scheduler |
 | 8 | Insights | Crashes, Boot, Privacy, Health |
 | 9 | Status and the rest | Monitor (live graphs, temperatures), dashboard, health score, alerts, Orbit view, Welcome |
@@ -181,6 +181,28 @@ native/
   startup and update lists match row for row; 47 tests pass; every page was scanned on this PC in
   both themes.
 - **Not yet run for real:** uninstall, update, startup changes and Move installs.
+
+## Phase 6 results (16 Dec 2026)
+
+- The engine was improved before the page was built (see `native/DRIVERS_ENGINE_PLAN.md`). Extras
+  chosen: devices with a problem, and hiding an update.
+- **No PowerShell:**
+  - devices come from SetupAPI: the same 251 devices as Python on this PC, in 0.3 s instead of 2.6 s;
+  - Windows Update goes through its COM interfaces;
+  - restore points go through WMI.
+- **Windows Update:** Stop really stops the search; per-driver download and install progress; updates
+  matched to devices by hardware ID.
+- **The makers:** Intel, NVIDIA and AMD are asked while Windows Update searches. A small zip reader
+  replaces Python's `zipfile`. Every maker's download must be signed by that maker (Python didn't
+  check the Intel Wi-Fi package's signature).
+- **Undo:** History can roll back replaced drivers and offer hidden updates again.
+- **Checks:**
+  - Intel's catalog rules, device finding, version numbers and kinds match Python exactly on
+    Intel's real catalog;
+  - 53 tests pass;
+  - the page was scanned on this PC in both themes.
+- **Not yet run for real:** a driver install, a restore point, a backup, a roll back, hiding an
+  update. This PC had no driver updates to offer.
 
 ## Known trade-offs
 

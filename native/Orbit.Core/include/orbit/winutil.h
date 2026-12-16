@@ -12,6 +12,8 @@ namespace orbit::win {
 void com_thread();
 
 std::string sha1_hex(const std::string& bytes);   // lower-case hex
+// A file's hash in lower-case hex ("SHA1", "SHA256", "SHA512"); "" when it can't be read.
+std::string file_hash_hex(const std::wstring& path, const wchar_t* algorithm);
 
 // The registry, with the test prefix rule the engines share: prefix "" = the real key; else
 // HKCU\<prefix>\<sub> for HKCU and HKCU\<prefix>\HKLM\<sub> for HKLM.
