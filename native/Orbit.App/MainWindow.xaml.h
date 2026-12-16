@@ -5,12 +5,16 @@
 #include <winrt/Microsoft.UI.Xaml.Media.Animation.h>
 
 #include <functional>
+#include <array>
+#include <atomic>
 #include <memory>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
 #include "AppMessageWindow.h"
 #include "PlanetHost.h"
+#include "ToolPages.h"
 #include "orbit/json.h"
 
 namespace winrt::Orbit::implementation
@@ -54,6 +58,31 @@ namespace winrt::Orbit::implementation
         void AboutCard_Tapped(winrt::Windows::Foundation::IInspectable const& sender,
                               winrt::Microsoft::UI::Xaml::Input::TappedRoutedEventArgs const& e);
 
+        // The Clean tools
+        void Start_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
+        void Stop_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
+        void Rescan_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
+        void CloseResults_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
+        winrt::fire_and_forget Action_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
+        void FilterBox_TextChanged(winrt::Windows::Foundation::IInspectable const& sender,
+                                   winrt::Microsoft::UI::Xaml::Controls::TextChangedEventArgs const& e);
+        void ResultsList_ItemClick(winrt::Windows::Foundation::IInspectable const& sender,
+                                   winrt::Microsoft::UI::Xaml::Controls::ItemClickEventArgs const& e);
+        void ResultsList_ContainerContentChanging(winrt::Microsoft::UI::Xaml::Controls::ListViewBase const& sender,
+                                                  winrt::Microsoft::UI::Xaml::Controls::ContainerContentChangingEventArgs const& e);
+        void Rescan_Invoked(winrt::Microsoft::UI::Xaml::Input::KeyboardAccelerator const& sender,
+                            winrt::Microsoft::UI::Xaml::Input::KeyboardAcceleratorInvokedEventArgs const& e);
+        winrt::fire_and_forget CleanOptions_Click(winrt::Windows::Foundation::IInspectable const& sender,
+                                                  winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
+        // Undo
+        winrt::fire_and_forget Undo_Invoked(winrt::Microsoft::UI::Xaml::Input::KeyboardAccelerator const& sender,
+                                            winrt::Microsoft::UI::Xaml::Input::KeyboardAcceleratorInvokedEventArgs const& e);
+        void Undo_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
+        void UndoBar_PointerEntered(winrt::Windows::Foundation::IInspectable const& sender,
+                                    winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& e);
+        void UndoBar_PointerExited(winrt::Windows::Foundation::IInspectable const& sender,
+                                   winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& e);
+
         // Navigation (also used by search and the test hooks)
         void ShowSection(int section);   // -1: Settings
         void ShowPage(size_t page);
@@ -63,7 +92,56 @@ namespace winrt::Orbit::implementation
         void CloseAbout();
         void OpenFromTray();
 
+        // The tools (also used by the test hooks)
+        void StartScan();
+        void StartScanOn(size_t page);
+        void StopScan();
+        void CloseResults();
+
     private:
+        struct Tool
+        {
+            enum class Mode { Idle, Scanning, Results, Working };
+            std::unique_ptr<::orbit::app::ToolModel> model;
+            Mode mode = Mode::Idle;
+            std::shared_ptr<std::atomic<bool>> cancel;
+            std::wstring line;          // what the scan or action is doing
+            double frac = -1;           // how far (< 0: unknown)
+            std::wstring note;          // on the planet screen afterwards ("Freed 2.8 GB")
+        };
+
+        Tool* ToolFor(size_t page);
+        void BuildTools();
+        void RenderTool();
+        void RefreshList(bool reset);
+        void FillRow(winrt::Microsoft::UI::Xaml::Controls::Grid const& root, ::orbit::app::ToolRow const& row);
+        void HookRow(winrt::Microsoft::UI::Xaml::Controls::Grid const& root);
+        void RowChanged();
+        std::int64_t KeyOf(winrt::Windows::Foundation::IInspectable const& element);
+        void ScanDone(size_t page, ::orbit::Json result, std::string error);
+        void JobDone(size_t page, ::orbit::Json result, std::string error, double started);
+        ::orbit::app::Progress ProgressFor(size_t page);
+        bool Busy() const { return m_busyPage != SIZE_MAX; }
+        void SetStatus(std::wstring const& text);
+        winrt::Windows::Foundation::IAsyncOperation<winrt::Microsoft::UI::Xaml::Controls::ContentDialogResult>
+        ShowDialog(std::wstring const& title, std::wstring const& body, std::wstring const& primary, std::wstring const& close);
+        std::wstring PickPath(bool folder);
+        void OfferUndo(::orbit::Json const& entry);
+        void RunUndo(::orbit::Json entry);
+        void UndoFinished(::orbit::Json entry, bool ok, std::string msg);
+
+        std::array<Tool, 3> m_tools;           // Cleanup, Purge, Installers
+        size_t m_busyPage = SIZE_MAX;          // the page whose scan or action is running
+        bool m_toolsBuilt = false;
+        std::vector<::orbit::app::ToolRow> m_rows;
+        std::unordered_map<std::int64_t, size_t> m_rowIndex;
+        winrt::Windows::Foundation::Collections::IObservableVector<winrt::Windows::Foundation::IInspectable> m_listItems{ nullptr };
+        size_t m_listPage = SIZE_MAX;          // the page the list shows
+        winrt::Microsoft::UI::Dispatching::DispatcherQueue m_dispatcher{ nullptr };
+        ::orbit::Json m_undoEntry;             // what the undo bar offers
+        winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer m_undoTimer{ nullptr };
+        bool m_undoHover = false;
+
         struct SearchEntry
         {
             std::wstring label, sub, words;

@@ -27,6 +27,15 @@ std::vector<std::u32string> splitlines(std::u32string_view s);      // str.split
 std::string truncate(std::string_view utf8, size_t n);             // s[:n] for a UTF-8 string
 size_t length(std::string_view utf8);                               // len(s)
 
+std::u32string lower(std::u32string_view s);                       // str.lower() (Unicode, can grow)
+std::string lower(std::string_view utf8);
+// Does c match the ASCII character p under re.IGNORECASE? (letters also match their other case and
+// Python's extra Unicode equivalents: i/İ/ı, k/K (Kelvin), s/ſ)
+bool re_ieq(char32_t c, char p);
+// re.search(literal, text, re.I) for a plain ASCII literal (no special characters).
+bool re_contains_ci(std::u32string_view text, std::string_view literal);
+bool re_startswith_ci(std::u32string_view text, std::string_view literal);
+
 // Python's repr() of a float (shortest round-trip: 1.0, 0.1, 1e+16, 1.5e-05, nan, inf).
 std::string float_repr(double v);
 // Python's str() / repr() of a value json.load produced (None, True, 1, 1.5, 'text', [..], {..}).

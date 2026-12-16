@@ -39,6 +39,15 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="include\orbit\app_info.h" />
+    <ClInclude Include="include\orbit\purge.h" />
+    <ClInclude Include="include\orbit\format.h" />
+    <ClInclude Include="include\orbit\undo.h" />
+    <ClInclude Include="include\orbit\clean_engine.h" />
+    <ClInclude Include="src\clean_internal.h" />
+    <ClInclude Include="include\orbit\junk.h" />
+    <ClInclude Include="include\orbit\programs.h" />
+    <ClInclude Include="include\orbit\cleaner.h" />
+    <ClInclude Include="include\orbit\fs.h" />
     <ClInclude Include="include\orbit\crash_log.h" />
     <ClInclude Include="include\orbit\history.h" />
     <ClInclude Include="include\orbit\json.h" />
@@ -49,6 +58,15 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\app_info.cpp" />
+    <ClCompile Include="src\purge.cpp" />
+    <ClCompile Include="src\format.cpp" />
+    <ClCompile Include="src\undo.cpp" />
+    <ClCompile Include="src\clean_engine.cpp" />
+    <ClCompile Include="src\clean_catalogue.cpp" />
+    <ClCompile Include="src\junk.cpp" />
+    <ClCompile Include="src\programs.cpp" />
+    <ClCompile Include="src\cleaner.cpp" />
+    <ClCompile Include="src\fs.cpp" />
     <ClCompile Include="src\crash_log.cpp" />
     <ClCompile Include="src\history.cpp" />
     <ClCompile Include="src\json.cpp" />

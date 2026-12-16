@@ -6,9 +6,18 @@
 
 #include <winrt/Microsoft.UI.Interop.h>
 #include <winrt/Microsoft.UI.Xaml.Media.Animation.h>
+#include <winrt/Microsoft.UI.Xaml.Input.h>
+#include <winrt/Windows.UI.Text.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 
+#include <shellapi.h>
+#include <shobjidl.h>
+
 #include <algorithm>
+#include <chrono>
+#include <ctime>
+#include <mutex>
+#include <thread>
 #include <cwctype>
 #include <filesystem>
 #include <sstream>
@@ -16,6 +25,11 @@
 
 #include "ShellData.h"
 #include "orbit/app_info.h"
+#include "orbit/clean_engine.h"
+#include "orbit/format.h"
+#include "orbit/fs.h"
+#include "orbit/history.h"
+#include "orbit/undo.h"
 #include "orbit/render/planets.h"
 #include "orbit/settings.h"
 #include "resource.h"
@@ -125,6 +139,8 @@ namespace winrt::Orbit::implementation
             ApplyTint();
             UpdateTitleBarColours();
         });
+        m_dispatcher = winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
+        BuildTools();
         BuildNavigation();
         BuildAbout();
         // The planet panel is ready once the page has laid out (it needs its size for the swap chain).
@@ -336,8 +352,16 @@ namespace winrt::Orbit::implementation
             m_planets->set_planet(std::wstring(p.planet));
             if (planetChanged) FadeInPlanet();
         }
+        if (m_listPage != page)
+        {
+            // (a filter typed on one tool's results doesn't follow to another page)
+            for (auto& t : m_tools) t.model->set_filter(L"");
+            m_updating = true;
+            FilterBox().Text(L"");
+            m_updating = false;
+        }
         UpdatePlacement();
-        UpdatePlanetVisibility();
+        RenderTool();
     }
 
     void MainWindow::ShowSettings()
@@ -475,7 +499,8 @@ namespace winrt::Orbit::implementation
 
     void MainWindow::UpdatePlanetVisibility()
     {
-        const bool show = m_windowVisible && m_section >= 0;
+        // (a tool's results cover the page: the planet rests until they close)
+        const bool show = m_windowVisible && m_section >= 0 && ResultsView().Visibility() != Visibility::Visible;
         if (!show)
         {
             // (an animation holds the opacity while it runs: stop it, or the planet stays; a stopped
@@ -713,5 +738,990 @@ namespace winrt::Orbit::implementation
         text += ::orbit::kAppVersion;
         text += L" · C++ / WinUI 3 preview";
         return hstring{ text };
+    }
+
+    // ---- the Clean tools --------------------------------------------------------------------
+    // Each tool page has the planet screen (its Start button), the scan (progress over the planet,
+    // with Stop), and the results (a list of what was found, ticked or not, and the action). One
+    // scan or action runs at a time; it carries on if you switch pages.
+
+    void MainWindow::BuildTools()
+    {
+        m_tools[0].model = ::orbit::app::make_cleanup(m_settings, [this] { SaveSettings(); });
+        m_tools[1].model = ::orbit::app::make_purge();
+        m_tools[2].model = ::orbit::app::make_installers();
+        m_listItems = single_threaded_observable_vector<IInspectable>();
+        ResultsList().ItemsSource(m_listItems);
+        m_undoTimer = m_dispatcher.CreateTimer();
+        m_undoTimer.Interval(std::chrono::seconds(7));
+        m_undoTimer.Tick([this](auto&&, auto&&)
+        {
+            if (m_undoHover) return;   // (it stays while pointed at)
+            m_undoTimer.Stop();
+            UndoBar().IsOpen(false);
+        });
+    }
+
+    MainWindow::Tool* MainWindow::ToolFor(size_t page)
+    {
+        if (page >= kPages.size()) return nullptr;
+        const auto key = kPages[page].key;
+        if (key == L"Cleanup") return &m_tools[0];
+        if (key == L"Purge") return &m_tools[1];
+        if (key == L"Installers") return &m_tools[2];
+        return nullptr;
+    }
+
+    void MainWindow::SetStatus(std::wstring const& text)
+    {
+        StatusLabel().Text(hstring(text));
+    }
+
+    void MainWindow::RenderTool()
+    {
+        Tool* t = ToolFor(m_page);
+        const auto& p = kPages[m_page];
+        const bool results = t && (t->mode == Tool::Mode::Results || t->mode == Tool::Mode::Working);
+        PageText().Visibility(results ? Visibility::Collapsed : Visibility::Visible);
+        ResultsView().Visibility(results ? Visibility::Visible : Visibility::Collapsed);
+        if (!t)
+        {
+            StartButton().Visibility(p.start.empty() ? Visibility::Collapsed : Visibility::Visible);
+            StartButton().IsEnabled(false);
+            Controls::ToolTipService::SetToolTip(StartButton(), box_value(L"Not ported to the C++ version yet: it comes in a later phase"));
+            ScanPanel().Visibility(Visibility::Collapsed);
+            PageNote().Visibility(Visibility::Collapsed);
+            OptionsLink().Visibility(Visibility::Collapsed);
+            UpdatePlanetVisibility();
+            return;
+        }
+        const bool scanning = t->mode == Tool::Mode::Scanning;
+        StartButton().Visibility(scanning || results ? Visibility::Collapsed : Visibility::Visible);
+        StartButton().IsEnabled(!Busy());
+        Controls::ToolTipService::SetToolTip(StartButton(), box_value(hstring(
+            Busy() ? L"Wait until the current task finishes" : L"Look for what can go. Scanning only reads; nothing changes until you choose")));
+        const bool cleanup = t == &m_tools[0];
+        OptionsLink().Visibility(cleanup && !scanning && !results ? Visibility::Visible : Visibility::Collapsed);
+        OptionsButton().Visibility(cleanup ? Visibility::Visible : Visibility::Collapsed);
+        PageNote().Text(hstring(t->note));
+        PageNote().Visibility(t->note.empty() || scanning ? Visibility::Collapsed : Visibility::Visible);
+        ScanPanel().Visibility(scanning ? Visibility::Visible : Visibility::Collapsed);
+        if (scanning)
+        {
+            ScanLine().Text(hstring(t->line));
+            ScanProgress().IsIndeterminate(t->frac < 0);
+            if (t->frac >= 0) ScanProgress().Value(t->frac);
+            StopButton().IsEnabled(!(t->cancel && *t->cancel));
+        }
+        if (results)
+        {
+            const bool working = t->mode == Tool::Mode::Working;
+            const auto [head, sub] = t->model->header();
+            ResultsHead().Text(hstring(head));
+            ResultsSub().Text(hstring(sub));
+            const auto [label, ok] = t->model->action();
+            ActionButton().Content(box_value(hstring(label)));
+            ActionButton().IsEnabled(ok && !Busy());
+            RescanButton().IsEnabled(!Busy());
+            CloseResultsButton().IsEnabled(!working);
+            FilterBox().IsEnabled(!working);
+            ResultsFoot().Text(hstring(t->model->footer()));
+            WorkProgress().Visibility(working ? Visibility::Visible : Visibility::Collapsed);
+            WorkLine().Visibility(working ? Visibility::Visible : Visibility::Collapsed);
+            if (working)
+            {
+                WorkProgress().Value((std::max)(0.0, t->frac));
+                WorkLine().Text(hstring(t->line));
+            }
+            // the quick choices: the one the ticks match now is shown as chosen
+            PresetBar().Children().Clear();
+            const auto now = t->model->preset_now();
+            for (const auto& [name, key] : t->model->presets())
+            {
+                Controls::HyperlinkButton b;
+                b.Content(box_value(hstring(name)));
+                b.Padding(ThicknessHelper::FromLengths(8, 4, 8, 4));
+                b.IsEnabled(!working && key != now);
+                if (key == now) b.FontWeight(winrt::Windows::UI::Text::FontWeight{ 600 });
+                Controls::ToolTipService::SetToolTip(b, box_value(hstring(
+                    key == now ? L"This is what's ticked now" :
+                    key == "all" ? L"Tick everything (protected items stay unticked)" :
+                    key == "none" ? L"Untick everything" :
+                    m_page == 0 ? L"Tick what's safe for anyone: temp files, caches, error reports, crash dumps and old installers"
+                                : L"Tick what hasn't changed in the last week")));
+                b.Click([this, key = key](auto&&, auto&&)
+                {
+                    Tool* tool = ToolFor(m_page);
+                    if (!tool || tool->mode != Tool::Mode::Results) return;
+                    tool->model->preset(key);
+                    RowChanged();
+                });
+                PresetBar().Children().Append(b);
+            }
+            RefreshList(m_listPage != m_page);
+        }
+        UpdatePlanetVisibility();
+    }
+
+    // The list keeps its containers (and its place) when rows come and go: only the stretch that
+    // changed is taken out or put in, and the rows on screen are filled in again.
+    void MainWindow::RefreshList(bool reset)
+    {
+        Tool* t = ToolFor(m_page);
+        if (!t) return;
+        auto rows = t->model->rows();
+        if (reset)
+        {
+            std::vector<IInspectable> items;
+            items.reserve(rows.size());
+            for (const auto& r : rows) items.push_back(box_value(r.key));
+            m_rows = std::move(rows);
+            m_rowIndex.clear();
+            for (size_t i = 0; i < m_rows.size(); ++i) m_rowIndex[m_rows[i].key] = i;
+            m_listItems.ReplaceAll(items);
+            m_listPage = m_page;
+        }
+        else
+        {
+            const size_t oldN = m_rows.size(), newN = rows.size();
+            size_t pre = 0;
+            while (pre < oldN && pre < newN && m_rows[pre].key == rows[pre].key) ++pre;
+            size_t suf = 0;
+            while (suf < oldN - pre && suf < newN - pre && m_rows[oldN - 1 - suf].key == rows[newN - 1 - suf].key) ++suf;
+            m_rows = std::move(rows);
+            m_rowIndex.clear();
+            for (size_t i = 0; i < m_rows.size(); ++i) m_rowIndex[m_rows[i].key] = i;
+            for (size_t i = pre; i < oldN - suf; ++i) m_listItems.RemoveAt(static_cast<uint32_t>(pre));
+            for (size_t i = pre; i < newN - suf; ++i) m_listItems.InsertAt(static_cast<uint32_t>(i), box_value(m_rows[i].key));
+        }
+        for (uint32_t i = 0; i < m_listItems.Size(); ++i)
+        {
+            auto c = ResultsList().ContainerFromIndex(i).try_as<Controls::ListViewItem>();
+            if (!c) continue;
+            if (auto root = c.ContentTemplateRoot().try_as<Controls::Grid>(); root && i < m_rows.size())
+            {
+                FillRow(root, m_rows[i]);
+            }
+        }
+        const auto [title, text] = t->model->empty();
+        EmptyTitle().Text(hstring(title));
+        EmptyText().Text(hstring(text));
+        EmptyPanel().Visibility(m_rows.empty() ? Visibility::Visible : Visibility::Collapsed);
+    }
+
+    void MainWindow::ResultsList_ContainerContentChanging(Controls::ListViewBase const&,
+                                                          Controls::ContainerContentChangingEventArgs const& e)
+    {
+        if (e.InRecycleQueue()) return;
+        auto root = e.ItemContainer().ContentTemplateRoot().try_as<Controls::Grid>();
+        if (!root) return;
+        HookRow(root);
+        const auto it = m_rowIndex.find(unbox_value<std::int64_t>(e.Item()));
+        if (it != m_rowIndex.end()) FillRow(root, m_rows[it->second]);
+    }
+
+    void MainWindow::FillRow(Controls::Grid const& root, ::orbit::app::ToolRow const& row)
+    {
+        Tool* t = ToolFor(m_page);
+        const bool working = !t || t->mode != Tool::Mode::Results;
+        const bool dark = Root().ActualTheme() == ElementTheme::Dark;
+        auto kids = root.Children();
+        root.Padding(ThicknessHelper::FromLengths(row.indent ? 30 : 0, row.heading ? 14 : 4, 0, row.heading ? 2 : 4));
+        root.MinHeight(row.heading ? 30 : 48);
+
+        auto chevron = kids.GetAt(0).as<Controls::FontIcon>();
+        chevron.Visibility(row.chevron ? Visibility::Visible : Visibility::Collapsed);
+        chevron.Glyph(row.open ? L"\xE70D" : L"\xE76C");
+
+        auto check = kids.GetAt(1).as<Controls::CheckBox>();
+        check.Visibility(row.tick >= 0 ? Visibility::Visible : Visibility::Collapsed);
+        if (row.tick == 2) check.IsChecked(nullptr);
+        else check.IsChecked(row.tick == 1);
+        check.IsEnabled(!working && !row.shielded);
+
+        auto text = kids.GetAt(2).as<Controls::StackPanel>().Children();
+        auto title = text.GetAt(0).as<Controls::TextBlock>();
+        title.Text(hstring(row.title));
+        title.FontWeight(winrt::Windows::UI::Text::FontWeight{ static_cast<uint16_t>(row.group || row.heading ? 600 : 400) });
+        title.FontSize(row.heading ? 12.0 : 14.0);
+        title.CharacterSpacing(row.heading ? 40 : 0);
+        title.Opacity(row.shielded ? 0.6 : row.heading ? 0.72 : 1.0);
+        auto sub = text.GetAt(1).as<Controls::TextBlock>();
+        sub.Text(hstring(row.sub));
+        sub.Visibility(row.sub.empty() ? Visibility::Collapsed : Visibility::Visible);
+        Controls::ToolTipService::SetToolTip(sub, row.sub.empty() ? nullptr : box_value(hstring(row.sub)));
+
+        auto right = kids.GetAt(3).as<Controls::TextBlock>();
+        right.Text(hstring(row.right));
+        right.FontWeight(winrt::Windows::UI::Text::FontWeight{ static_cast<uint16_t>(row.group ? 600 : 400) });
+
+        auto shield = kids.GetAt(4).as<Controls::Button>();
+        shield.Visibility(row.shield ? Visibility::Visible : Visibility::Collapsed);
+        shield.IsEnabled(!working);
+        auto icon = shield.Content().as<Controls::FontIcon>();
+        if (row.shielded)
+        {
+            const auto accent = winrt::Windows::UI::ViewManagement::UISettings().GetColorValue(
+                dark ? winrt::Windows::UI::ViewManagement::UIColorType::AccentLight2
+                     : winrt::Windows::UI::ViewManagement::UIColorType::AccentDark1);
+            icon.Foreground(Media::SolidColorBrush(accent));
+        }
+        else
+        {
+            icon.ClearValue(Controls::IconElement::ForegroundProperty());
+            icon.Opacity(0.55);
+        }
+        if (row.shielded) icon.Opacity(1.0);
+        Controls::ToolTipService::SetToolTip(shield, box_value(row.shielded
+            ? L"Protected: it won't be cleaned. Click to let it be cleaned again"
+            : L"Protect it: it won't be cleaned until you click here again"));
+
+        kids.GetAt(5).as<Controls::Button>().Visibility(row.path.empty() ? Visibility::Collapsed : Visibility::Visible);
+    }
+
+    // A row's buttons are wired once, when its container is made; they find their row through the
+    // item the container shows.
+    void MainWindow::HookRow(Controls::Grid const& root)
+    {
+        if (root.Tag()) return;
+        root.Tag(box_value(true));
+        auto kids = root.Children();
+        kids.GetAt(1).as<Controls::CheckBox>().Click([this](IInspectable const& sender, auto&&)
+        {
+            Tool* t = ToolFor(m_page);
+            if (!t || t->mode != Tool::Mode::Results) return;
+            t->model->toggle(KeyOf(sender));
+            RowChanged();
+        });
+        kids.GetAt(4).as<Controls::Button>().Click([this](IInspectable const& sender, auto&&)
+        {
+            Tool* t = ToolFor(m_page);
+            if (!t || t->mode != Tool::Mode::Results) return;
+            const auto msg = t->model->shield(KeyOf(sender));
+            if (!msg.empty()) SetStatus(msg);
+            RowChanged();
+        });
+        kids.GetAt(5).as<Controls::Button>().Click([this](IInspectable const& sender, auto&&)
+        {
+            const auto it = m_rowIndex.find(KeyOf(sender));
+            if (it == m_rowIndex.end()) return;
+            const std::wstring args = L"/select,\"" + m_rows[it->second].path + L"\"";
+            ::ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+        });
+    }
+
+    std::int64_t MainWindow::KeyOf(IInspectable const& element)
+    {
+        auto fe = element.try_as<FrameworkElement>();
+        if (!fe || !fe.DataContext()) return 0;
+        return unbox_value_or<std::int64_t>(fe.DataContext(), 0);
+    }
+
+    void MainWindow::RowChanged()
+    {
+        RenderTool();
+    }
+
+    void MainWindow::ResultsList_ItemClick(IInspectable const&, Controls::ItemClickEventArgs const& e)
+    {
+        Tool* t = ToolFor(m_page);
+        if (!t || t->mode != Tool::Mode::Results) return;
+        t->model->click(unbox_value_or<std::int64_t>(e.ClickedItem(), 0));
+        RowChanged();
+    }
+
+    void MainWindow::FilterBox_TextChanged(IInspectable const&, Controls::TextChangedEventArgs const&)
+    {
+        if (m_updating) return;
+        Tool* t = ToolFor(m_page);
+        if (!t) return;
+        t->model->set_filter(::orbit::fs::py_lower(std::wstring(FilterBox().Text())));
+        if (t->mode == Tool::Mode::Results) RowChanged();
+    }
+
+    // Progress from the worker: at most every 60 ms, onto the UI thread.
+    ::orbit::app::Progress MainWindow::ProgressFor(size_t page)
+    {
+        struct Throttle
+        {
+            std::mutex lock;
+            std::chrono::steady_clock::time_point last{};
+        };
+        auto state = std::make_shared<Throttle>();
+        auto weak = get_weak();
+        auto dq = m_dispatcher;
+        return [state, weak, dq, page](std::wstring const& line, double frac)
+        {
+            {
+                std::lock_guard g(state->lock);
+                const auto now = std::chrono::steady_clock::now();
+                if (now - state->last < std::chrono::milliseconds(60)) return;
+                state->last = now;
+            }
+            dq.TryEnqueue([weak, page, line, frac]
+            {
+                auto self = weak.get();
+                if (!self) return;
+                Tool* t = self->ToolFor(page);
+                if (!t || (t->mode != Tool::Mode::Scanning && t->mode != Tool::Mode::Working)) return;
+                if (t->cancel && *t->cancel) return;
+                t->line = line;
+                t->frac = frac;
+                if (self->m_page != page) return;
+                if (t->mode == Tool::Mode::Scanning)
+                {
+                    self->ScanLine().Text(hstring(line));
+                    self->ScanProgress().IsIndeterminate(frac < 0);
+                    if (frac >= 0) self->ScanProgress().Value(frac);
+                }
+                else
+                {
+                    self->WorkLine().Text(hstring(line));
+                    self->WorkProgress().Value((std::max)(0.0, frac));
+                }
+            });
+        };
+    }
+
+    void MainWindow::Start_Click(IInspectable const&, RoutedEventArgs const&)
+    {
+        StartScan();
+    }
+
+    void MainWindow::StartScan()
+    {
+        StartScanOn(m_page);
+    }
+
+    void MainWindow::StartScanOn(size_t page)
+    {
+        Tool* t = ToolFor(page);
+        if (!t || Busy() || t->mode == Tool::Mode::Scanning || t->mode == Tool::Mode::Working) return;
+        t->model->clear();
+        t->note.clear();
+        t->mode = Tool::Mode::Scanning;
+        t->cancel = std::make_shared<std::atomic<bool>>(false);
+        t->line = L"Starting…";
+        t->frac = -1;
+        m_busyPage = page;
+        SetStatus(L"Scanning. Nothing is changed while scanning.");
+        RenderTool();
+        auto scanner = t->model->scanner();
+        auto cancel = t->cancel;
+        auto progress = ProgressFor(page);
+        auto weak = get_weak();
+        auto dq = m_dispatcher;
+        std::thread([scanner, cancel, progress, weak, dq, page]
+        {
+            auto result = std::make_shared<::orbit::Json>();
+            std::string error;
+            try
+            {
+                *result = scanner(*cancel, progress);
+            }
+            catch (const std::exception& e)
+            {
+                error = *e.what() ? e.what() : "unknown error";
+            }
+            catch (...)
+            {
+                error = "unknown error";
+            }
+            dq.TryEnqueue([weak, page, result, error]
+            {
+                if (auto self = weak.get()) self->ScanDone(page, std::move(*result), error);
+            });
+        }).detach();
+    }
+
+    void MainWindow::ScanDone(size_t page, ::orbit::Json result, std::string error)
+    {
+        Tool* t = ToolFor(page);
+        if (!t) return;
+        m_busyPage = SIZE_MAX;
+        if (t->cancel && *t->cancel)
+        {
+            t->mode = Tool::Mode::Idle;
+            SetStatus(L"Scan stopped. Nothing was changed.");
+        }
+        else if (!error.empty())
+        {
+            t->mode = Tool::Mode::Idle;
+            SetStatus(L"The scan failed: " + ::orbit::fs::wide(error));
+        }
+        else
+        {
+            t->model->set_result(std::move(result));
+            t->mode = Tool::Mode::Results;
+            SetStatus(t->model->scan_status());
+        }
+        if (page == m_page) m_listPage = SIZE_MAX;   // (a fresh list)
+        RenderTool();
+    }
+
+    void MainWindow::Stop_Click(IInspectable const&, RoutedEventArgs const&)
+    {
+        StopScan();
+    }
+
+    void MainWindow::StopScan()
+    {
+        Tool* t = ToolFor(m_page);
+        if (!t || t->mode != Tool::Mode::Scanning || !t->cancel) return;
+        *t->cancel = true;
+        t->line = L"Stopping…";
+        SetStatus(L"Stopping the scan…");
+        RenderTool();
+    }
+
+    void MainWindow::Rescan_Click(IInspectable const&, RoutedEventArgs const&)
+    {
+        StartScan();
+    }
+
+    void MainWindow::Rescan_Invoked(Input::KeyboardAccelerator const&, Input::KeyboardAcceleratorInvokedEventArgs const& e)
+    {
+        Tool* t = ToolFor(m_page);
+        if (!t || m_section < 0 || t->mode != Tool::Mode::Results) return;
+        e.Handled(true);
+        StartScan();
+    }
+
+    void MainWindow::CloseResults_Click(IInspectable const&, RoutedEventArgs const&)
+    {
+        CloseResults();
+    }
+
+    void MainWindow::CloseResults()
+    {
+        Tool* t = ToolFor(m_page);
+        if (!t || t->mode != Tool::Mode::Results) return;
+        t->mode = Tool::Mode::Idle;
+        t->model->clear();
+        RenderTool();
+    }
+
+    winrt::Windows::Foundation::IAsyncOperation<Controls::ContentDialogResult>
+    MainWindow::ShowDialog(std::wstring const& title, std::wstring const& body, std::wstring const& primary, std::wstring const& close)
+    {
+        Controls::ContentDialog dialog;
+        dialog.XamlRoot(Root().XamlRoot());
+        dialog.RequestedTheme(Root().ActualTheme());
+        dialog.Style(Application::Current().Resources().Lookup(box_value(L"DefaultContentDialogStyle")).as<Style>());
+        dialog.Title(box_value(hstring(title)));
+        Controls::TextBlock text;
+        text.Text(hstring(body));
+        text.TextWrapping(TextWrapping::Wrap);
+        text.IsTextSelectionEnabled(true);
+        Controls::ScrollViewer scroll;
+        scroll.Content(text);
+        scroll.MaxHeight(380);
+        dialog.Content(scroll);
+        if (!primary.empty()) dialog.PrimaryButtonText(hstring(primary));
+        dialog.CloseButtonText(hstring(close));
+        dialog.DefaultButton(Controls::ContentDialogButton::Close);   // (Enter never deletes by accident)
+        return dialog.ShowAsync();
+    }
+
+    winrt::fire_and_forget MainWindow::Action_Click(IInspectable const&, RoutedEventArgs const&)
+    {
+        auto lifetime = get_strong();
+        const size_t page = m_page;
+        Tool* t = ToolFor(page);
+        if (!t || t->mode != Tool::Mode::Results || Busy() || !t->model->action().second) co_return;
+        if (auto c = t->model->confirm())
+        {
+            Controls::ContentDialogResult answer = Controls::ContentDialogResult::None;
+            try
+            {
+                answer = co_await ShowDialog(c->title, c->body, c->primary, L"Cancel");
+            }
+            catch (const winrt::hresult_error&)
+            {
+                co_return;   // (another dialog was already open)
+            }
+            if (answer != Controls::ContentDialogResult::Primary) co_return;
+            t = ToolFor(page);
+            if (!t || t->mode != Tool::Mode::Results || Busy()) co_return;
+        }
+        auto job = t->model->job();
+        t->mode = Tool::Mode::Working;
+        t->cancel.reset();
+        t->line.clear();
+        t->frac = 0;
+        m_busyPage = page;
+        SetStatus(L"Working…");
+        RenderTool();
+        FILETIME ft;
+        ::GetSystemTimePreciseAsFileTime(&ft);
+        const double started = ::orbit::fs::filetime_to_unix(ft);
+        auto progress = ProgressFor(page);
+        auto weak = get_weak();
+        auto dq = m_dispatcher;
+        std::thread([job, progress, weak, dq, page, started]
+        {
+            auto result = std::make_shared<::orbit::Json>();
+            std::string error;
+            try
+            {
+                *result = job(progress);
+            }
+            catch (const std::exception& e)
+            {
+                error = *e.what() ? e.what() : "unknown error";
+            }
+            catch (...)
+            {
+                error = "unknown error";
+            }
+            dq.TryEnqueue([weak, page, result, error, started]
+            {
+                if (auto self = weak.get()) self->JobDone(page, std::move(*result), error, started);
+            });
+        }).detach();
+    }
+
+    void MainWindow::JobDone(size_t page, ::orbit::Json result, std::string error, double started)
+    {
+        Tool* t = ToolFor(page);
+        if (!t) return;
+        m_busyPage = SIZE_MAX;
+        if (!error.empty())
+        {
+            t->mode = Tool::Mode::Results;
+            SetStatus(L"It didn't finish: " + ::orbit::fs::wide(error));
+            ShowDialog(L"It didn't finish", ::orbit::fs::wide(error), L"", L"Close");
+        }
+        else
+        {
+            auto done = t->model->finish(result);
+            t->mode = done.back_to_planet ? Tool::Mode::Idle : Tool::Mode::Results;
+            t->note = done.note;
+            SetStatus(done.status);
+            if (done.warning) ShowDialog(done.warning->title, done.warning->body, L"", L"Close");
+        }
+        // What it did that can be undone: the undo bar offers the newest of it.
+        const auto h = ::orbit::last_undoable(::orbit::load_history());
+        if (!h.is_null() && h.contains("t") && h["t"].is_number() && h["t"].get<double>() >= started - 1) OfferUndo(h);
+        if (page == m_page) m_listPage = SIZE_MAX;
+        RenderTool();
+    }
+
+    // ---- undo ---------------------------------------------------------------------------------
+
+    void MainWindow::OfferUndo(::orbit::Json const& entry)
+    {
+        m_undoEntry = entry;
+        UndoBar().Title(hstring(::orbit::fs::wide(entry.value("title", std::string()))));
+        UndoBar().Message(L"");
+        UndoBar().IsOpen(true);
+        m_undoTimer.Stop();
+        m_undoTimer.Start();
+    }
+
+    void MainWindow::UndoBar_PointerEntered(IInspectable const&, Input::PointerRoutedEventArgs const&)
+    {
+        m_undoHover = true;
+    }
+
+    void MainWindow::UndoBar_PointerExited(IInspectable const&, Input::PointerRoutedEventArgs const&)
+    {
+        m_undoHover = false;
+        if (UndoBar().IsOpen())
+        {
+            m_undoTimer.Stop();
+            m_undoTimer.Start();   // (a fresh 7 seconds from when the pointer leaves)
+        }
+    }
+
+    void MainWindow::Undo_Click(IInspectable const&, RoutedEventArgs const&)
+    {
+        if (m_undoEntry.is_null()) return;
+        auto h = m_undoEntry;
+        m_undoEntry = ::orbit::Json();
+        m_undoTimer.Stop();
+        UndoBar().IsOpen(false);
+        RunUndo(std::move(h));
+    }
+
+    winrt::fire_and_forget MainWindow::Undo_Invoked(Input::KeyboardAccelerator const&, Input::KeyboardAcceleratorInvokedEventArgs const& e)
+    {
+        auto lifetime = get_strong();
+        // (in a text box, Ctrl+Z is the box's own undo)
+        if (auto focused = Input::FocusManager::GetFocusedElement(Root().XamlRoot()); focused && focused.try_as<Controls::TextBox>())
+            co_return;
+        e.Handled(true);
+        if (Busy())
+        {
+            SetStatus(L"Wait until the current task finishes.");
+            co_return;
+        }
+        const auto h = ::orbit::last_undoable(::orbit::load_history());
+        try
+        {
+            if (h.is_null())
+            {
+                SetStatus(L"There's nothing to undo.");
+                co_await ShowDialog(L"Nothing to undo", L"Nothing Orbit changed can be undone right now.", L"", L"Close");
+                co_return;
+            }
+            const std::string kind = h["undo"].value("type", std::string());
+            std::wstring when;
+            if (h.contains("t") && h["t"].is_number())
+            {
+                const std::time_t secs = static_cast<std::time_t>(h["t"].get<double>());
+                std::tm tm{};
+                localtime_s(&tm, &secs);
+                wchar_t buf[64];
+                std::wcsftime(buf, 64, L"%d %B, %H:%M", &tm);
+                when = buf;
+            }
+            const auto answer = co_await ShowDialog(L"Undo the last change?",
+                L"Change: " + ::orbit::fs::wide(h.value("title", std::string())) + L"\nWhen: " + when + L"\nUndo: " +
+                ::orbit::fs::wide(::orbit::undo_label(kind)), L"Undo", L"Cancel");
+            if (answer == Controls::ContentDialogResult::Primary) RunUndo(h);
+        }
+        catch (const winrt::hresult_error&)
+        {
+            // (another dialog was already open)
+        }
+    }
+
+    void MainWindow::RunUndo(::orbit::Json entry)
+    {
+        if (Busy())
+        {
+            SetStatus(L"Wait until the current task finishes.");
+            return;
+        }
+        SetStatus(L"Undoing…");
+        auto weak = get_weak();
+        auto dq = m_dispatcher;
+        std::thread([entry, weak, dq]
+        {
+            bool ok = false;
+            std::string msg;
+            try
+            {
+                std::tie(ok, msg) = ::orbit::undo_history_worker(entry);
+            }
+            catch (const std::exception& e)
+            {
+                msg = e.what();
+            }
+            dq.TryEnqueue([weak, entry, ok, msg]
+            {
+                if (auto self = weak.get()) self->UndoFinished(entry, ok, msg);
+            });
+        }).detach();
+    }
+
+    void MainWindow::UndoFinished(::orbit::Json entry, bool ok, std::string msg)
+    {
+        const std::string title = entry.value("title", std::string());
+        if (ok)
+        {
+            if (entry.contains("t") && entry["t"].is_number()) ::orbit::mark_history_undone(entry["t"].get<double>());
+            ::orbit::add_history("Undid: " + title, msg != "Done." ? msg : "", entry.value("kind", std::string("other")));
+            SetStatus(L"Undid: " + ::orbit::fs::wide(title) + (!msg.empty() && msg != "Done." ? L" (" + ::orbit::fs::wide(msg) + L")" : L""));
+            // A list that showed what came back is out of date: look again.
+            for (size_t page = 0; page < kPages.size(); ++page)
+            {
+                Tool* t = ToolFor(page);
+                if (t && t != &m_tools[0] && t->mode == Tool::Mode::Results)
+                {
+                    StartScanOn(page);
+                    break;
+                }
+            }
+        }
+        else
+        {
+            SetStatus(L"Couldn't undo: " + ::orbit::fs::wide(title));
+            ShowDialog(L"Couldn't undo it", L"Change: " + ::orbit::fs::wide(title) + L"\nWhy: " +
+                       ::orbit::fs::wide(msg.empty() ? std::string("Unknown") : msg), L"", L"Close");
+        }
+    }
+
+    // ---- Cleanup's options: Cookies to keep, Include, Exclude --------------------------------------
+
+    std::wstring MainWindow::PickPath(bool folder)
+    {
+        winrt::com_ptr<IFileOpenDialog> dlg;
+        if (FAILED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dlg.put())))) return L"";
+        FILEOPENDIALOGOPTIONS opts = 0;
+        dlg->GetOptions(&opts);
+        dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | (folder ? FOS_PICKFOLDERS : 0));
+        dlg->SetTitle(folder ? L"Choose a folder" : L"Choose a file");
+        const HWND owner = winrt::Microsoft::UI::GetWindowFromWindowId(AppWindow().Id());
+        if (dlg->Show(owner) != S_OK) return L"";
+        winrt::com_ptr<IShellItem> item;
+        if (FAILED(dlg->GetResult(item.put()))) return L"";
+        PWSTR path = nullptr;
+        std::wstring out;
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) out = path;
+        ::CoTaskMemFree(path);
+        return out;
+    }
+
+    winrt::fire_and_forget MainWindow::CleanOptions_Click(IInspectable const&, RoutedEventArgs const&)
+    {
+        auto lifetime = get_strong();
+        namespace clean = ::orbit::clean;
+        auto opts = std::make_shared<clean::Options>(clean::load_options());
+        auto sites = std::make_shared<::orbit::Json>(::orbit::Json::array());   // (filled in the background)
+
+        Controls::ContentDialog dialog;
+        dialog.XamlRoot(Root().XamlRoot());
+        dialog.RequestedTheme(Root().ActualTheme());
+        dialog.Style(Application::Current().Resources().Lookup(box_value(L"DefaultContentDialogStyle")).as<Style>());
+        dialog.Resources().Insert(box_value(L"ContentDialogMaxWidth"), box_value(780.0));
+        dialog.Title(box_value(L"Cleaning options"));
+        dialog.PrimaryButtonText(L"Save");
+        dialog.CloseButtonText(L"Cancel");
+        dialog.DefaultButton(Controls::ContentDialogButton::Primary);
+
+        Controls::SelectorBar tabs;
+        for (auto name : { L"Cookies to keep", L"Your folders", L"Never touch" })
+        {
+            Controls::SelectorBarItem it;
+            it.Text(name);
+            tabs.Items().Append(it);
+        }
+        Controls::TextBlock about;
+        about.TextWrapping(TextWrapping::Wrap);
+        about.Foreground(Application::Current().Resources().Lookup(box_value(L"TextFillColorSecondaryBrush")).as<Media::Brush>());
+        Controls::StackPanel list;
+        list.Spacing(4);
+        Controls::ScrollViewer scroll;
+        scroll.Content(list);
+        scroll.Height(340);
+        scroll.Padding(ThicknessHelper::FromLengths(0, 0, 14, 0));
+        Controls::StackPanel bar;   // the add controls under the list
+        bar.Orientation(Controls::Orientation::Horizontal);
+        bar.Spacing(8);
+        Controls::StackPanel body;
+        body.Spacing(12);
+        body.Width(700);
+        body.Children().Append(tabs);
+        body.Children().Append(about);
+        body.Children().Append(scroll);
+        body.Children().Append(bar);
+        dialog.Content(body);
+
+        auto row = [](std::wstring const& title, std::wstring const& sub, UIElement const& right)
+        {
+            Controls::Grid g;
+            g.ColumnSpacing(12);
+            g.Padding(ThicknessHelper::FromLengths(4, 6, 4, 6));
+            Controls::ColumnDefinition c1, c2;
+            c1.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+            c2.Width(GridLengthHelper::Auto());
+            g.ColumnDefinitions().Append(c1);
+            g.ColumnDefinitions().Append(c2);
+            Controls::StackPanel text;
+            Controls::TextBlock t;
+            t.Text(hstring(title));
+            t.TextTrimming(TextTrimming::CharacterEllipsis);
+            text.Children().Append(t);
+            if (!sub.empty())
+            {
+                Controls::TextBlock s;
+                s.Text(hstring(sub));
+                s.Opacity(0.7);
+                s.FontSize(12);
+                s.TextTrimming(TextTrimming::CharacterEllipsis);
+                text.Children().Append(s);
+            }
+            g.Children().Append(text);
+            Controls::Grid::SetColumn(right.as<FrameworkElement>(), 1);
+            g.Children().Append(right);
+            return g;
+        };
+
+        auto render = std::make_shared<std::function<void()>>();
+        *render = [this, opts, sites, tabs, about, list, bar, row, render]
+        {
+            list.Children().Clear();
+            bar.Children().Clear();
+            int tab = 0;
+            for (uint32_t i = 0; i < tabs.Items().Size(); ++i)
+                if (tabs.Items().GetAt(i) == tabs.SelectedItem()) tab = static_cast<int>(i);
+            auto remove_button = [&](std::function<void()> on_remove)
+            {
+                Controls::Button b;
+                b.Content(box_value(L"Remove"));
+                b.Click([on_remove, render](auto&&, auto&&) { on_remove(); (*render)(); });
+                return b;
+            };
+            if (tab == 0)
+            {
+                about.Text(L"Ticked sites keep their cookies (you stay signed in) when Cleanup cleans cookies in any browser. "
+                           L"Subdomains are kept too. Sites come from your browsers' cookies; close a browser to see its sites.");
+                std::set<std::string> shown;
+                auto add_site = [&](std::string const& site, std::wstring const& sub)
+                {
+                    shown.insert(site);
+                    Controls::CheckBox keep;
+                    keep.MinWidth(0);
+                    keep.IsChecked(std::find(opts->keep_cookies.begin(), opts->keep_cookies.end(), site) != opts->keep_cookies.end());
+                    keep.Click([opts, site](IInspectable const& s, auto&&)
+                    {
+                        auto& k = opts->keep_cookies;
+                        k.erase(std::remove(k.begin(), k.end(), site), k.end());
+                        if (s.as<Controls::CheckBox>().IsChecked().Value()) k.push_back(site);
+                    });
+                    Controls::ToolTipService::SetToolTip(keep, box_value(L"Keep this site's cookies"));
+                    list.Children().Append(row(::orbit::fs::wide(site), sub, keep));
+                };
+                for (const auto& k : opts->keep_cookies) add_site(k, L"Kept");
+                for (const auto& s : *sites)
+                {
+                    const std::string site = s["site"].get<std::string>();
+                    if (shown.count(site)) continue;
+                    std::wstring browsers;
+                    for (const auto& b : s["browsers"]) browsers += (browsers.empty() ? L"" : L", ") + ::orbit::fs::wide(b.get<std::string>());
+                    add_site(site, ::orbit::fs::wide(::orbit::plural(s["cookies"].get<std::int64_t>(), "cookie")) + L" · " + browsers);
+                }
+                if (sites->empty() && opts->keep_cookies.empty())
+                {
+                    Controls::TextBlock none;
+                    none.Text(L"Reading your browsers' cookies…");
+                    none.Opacity(0.7);
+                    list.Children().Append(none);
+                }
+                Controls::TextBox box;
+                box.PlaceholderText(L"Add a site, e.g. example.com");
+                box.Width(300);
+                Controls::Button add;
+                add.Content(box_value(L"Keep it"));
+                add.Click([opts, box, render](auto&&, auto&&)
+                {
+                    std::string site = ::orbit::fs::utf8(::orbit::fs::py_lower(std::wstring(box.Text())));
+                    site.erase(std::remove_if(site.begin(), site.end(), [](unsigned char c) { return !(std::isalnum(c) || c == '.' || c == '-'); }), site.end());
+                    while (!site.empty() && site.front() == '.') site.erase(site.begin());
+                    if (site.empty()) return;
+                    if (std::find(opts->keep_cookies.begin(), opts->keep_cookies.end(), site) == opts->keep_cookies.end()) opts->keep_cookies.push_back(site);
+                    (*render)();
+                });
+                bar.Children().Append(box);
+                bar.Children().Append(add);
+            }
+            else if (tab == 1)
+            {
+                about.Text(L"Your own folders for Cleanup to clean: the files in them that match the pattern (and in their subfolders, "
+                           L"if you choose) are deleted for good when that folder is ticked.");
+                for (size_t i = 0; i < opts->include.size(); ++i)
+                {
+                    const auto in = opts->include[i];
+                    list.Children().Append(row(in.path, L"Files matching " + in.pattern + (in.subfolders ? L", subfolders too" : L", this folder only"),
+                                               remove_button([opts, i] { opts->include.erase(opts->include.begin() + static_cast<std::ptrdiff_t>(i)); })));
+                }
+                if (opts->include.empty())
+                {
+                    Controls::TextBlock none;
+                    none.Text(L"No folders yet.");
+                    none.Opacity(0.7);
+                    list.Children().Append(none);
+                }
+                Controls::TextBox pattern;
+                pattern.Header(box_value(L"Files to clean"));
+                pattern.Text(L"*.*");
+                pattern.Width(160);
+                Controls::CheckBox subs;
+                subs.Content(box_value(L"Subfolders too"));
+                subs.IsChecked(true);
+                subs.VerticalAlignment(VerticalAlignment::Bottom);
+                Controls::Button add;
+                add.Content(box_value(L"Add a folder…"));
+                add.VerticalAlignment(VerticalAlignment::Bottom);
+                add.Click([this, opts, pattern, subs, render](auto&&, auto&&)
+                {
+                    const std::wstring path = PickPath(true);
+                    if (path.empty()) return;
+                    ::orbit::clean::Include in;
+                    in.path = path;
+                    in.pattern = pattern.Text().empty() ? L"*" : std::wstring(pattern.Text());
+                    in.subfolders = subs.IsChecked() && subs.IsChecked().Value();
+                    opts->include.push_back(in);
+                    (*render)();
+                });
+                bar.Children().Append(pattern);
+                bar.Children().Append(subs);
+                bar.Children().Append(add);
+            }
+            else
+            {
+                about.Text(L"Folders and files Cleanup never touches, in any category (caches, temp files, your own folders).");
+                for (size_t i = 0; i < opts->exclude.size(); ++i)
+                    list.Children().Append(row(opts->exclude[i], L"",
+                                               remove_button([opts, i] { opts->exclude.erase(opts->exclude.begin() + static_cast<std::ptrdiff_t>(i)); })));
+                if (opts->exclude.empty())
+                {
+                    Controls::TextBlock none;
+                    none.Text(L"Nothing yet.");
+                    none.Opacity(0.7);
+                    list.Children().Append(none);
+                }
+                for (const bool folder : { true, false })
+                {
+                    Controls::Button add;
+                    add.Content(box_value(folder ? L"Add a folder…" : L"Add a file…"));
+                    add.Click([this, opts, folder, render](auto&&, auto&&)
+                    {
+                        const std::wstring path = PickPath(folder);
+                        if (path.empty()) return;
+                        opts->exclude.push_back(path);
+                        (*render)();
+                    });
+                    bar.Children().Append(add);
+                }
+            }
+        };
+        tabs.SelectionChanged([render](auto&&, auto&&) { (*render)(); });
+        tabs.SelectedItem(tabs.Items().GetAt(0));
+        (*render)();
+
+        // the browsers' cookie sites, read in the background
+        auto weak = get_weak();
+        auto dq = m_dispatcher;
+        std::thread([sites, render, weak, dq]
+        {
+            auto found = std::make_shared<::orbit::Json>(::orbit::Json::array());
+            try
+            {
+                *found = ::orbit::clean::cookie_sites();
+            }
+            catch (...)
+            {
+            }
+            dq.TryEnqueue([sites, render, weak, found]
+            {
+                if (!weak.get()) return;
+                *sites = *found;
+                (*render)();
+            });
+        }).detach();
+
+        Controls::ContentDialogResult answer = Controls::ContentDialogResult::None;
+        try
+        {
+            answer = co_await dialog.ShowAsync();
+        }
+        catch (const winrt::hresult_error&)
+        {
+            co_return;
+        }
+        if (answer != Controls::ContentDialogResult::Primary) co_return;
+        if (::orbit::clean::save_options(*opts))
+        {
+            SetStatus(L"Cleaning options saved. They apply from the next scan.");
+            Tool* t = ToolFor(m_page);
+            if (t == &m_tools[0] && t->mode == Tool::Mode::Results) StartScan();   // (so the list reflects them now)
+        }
+        else
+        {
+            SetStatus(L"The cleaning options couldn't be saved.");
+        }
     }
 }

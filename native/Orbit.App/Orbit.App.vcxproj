@@ -95,6 +95,7 @@
     <ClInclude Include="PlanetHost.h" />
     <ClInclude Include="AppMessageWindow.h" />
     <ClInclude Include="ShellData.h" />
+    <ClInclude Include="ToolPages.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
@@ -117,6 +118,7 @@
       <DependentUpon>MainWindow.xaml</DependentUpon>
     </ClCompile>
     <ClCompile Include="PlanetHost.cpp" />
+    <ClCompile Include="ToolPages.cpp" />
     <ClCompile Include="AppMessageWindow.cpp" />
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
   </ItemGroup>

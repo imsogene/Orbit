@@ -189,6 +189,49 @@ std::string truncate(std::string_view utf8, size_t n) {
     return to_utf8(std::u32string_view(t).substr(0, n));
 }
 
+std::u32string lower(std::u32string_view s) {
+    std::u32string out;
+    out.reserve(s.size());
+    for (char32_t c : s) {
+        const auto it = std::lower_bound(std::begin(kPyLower), std::end(kPyLower), c,
+                                         [](const PyLower& m, char32_t v) { return m.from < v; });
+        if (it != std::end(kPyLower) && it->from == c) {
+            for (char32_t t : it->to)
+                if (t) out.push_back(t);
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+std::string lower(std::string_view utf8) {
+    return to_utf8(lower(to_u32(utf8)));
+}
+
+bool re_ieq(char32_t c, char p) {
+    const char32_t pl = (p >= 'A' && p <= 'Z') ? static_cast<char32_t>(p - 'A' + 'a') : static_cast<char32_t>(p);
+    if (pl < U'a' || pl > U'z') return c == static_cast<char32_t>(p);
+    if (c == pl || c == pl - 32) return true;
+    for (const auto& f : kPyReFold)
+        if (f.letter == static_cast<char>(pl) && f.other == c) return true;
+    return false;
+}
+
+bool re_startswith_ci(std::u32string_view text, std::string_view literal) {
+    if (text.size() < literal.size()) return false;
+    for (size_t i = 0; i < literal.size(); ++i)
+        if (!re_ieq(text[i], literal[i])) return false;
+    return true;
+}
+
+bool re_contains_ci(std::u32string_view text, std::string_view literal) {
+    if (literal.empty()) return true;
+    for (size_t i = 0; i + literal.size() <= text.size(); ++i)
+        if (re_startswith_ci(text.substr(i), literal)) return true;
+    return false;
+}
+
 std::string float_repr(double v) {
     if (std::isnan(v)) return "nan";
     if (std::isinf(v)) return v > 0 ? "inf" : "-inf";

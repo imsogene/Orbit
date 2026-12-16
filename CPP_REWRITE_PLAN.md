@@ -73,7 +73,7 @@ native/
 | 1 ✅ | Core foundations | settings/history read and written exactly like Python (round-trip tests on your real files, copied); crash log; command runner; winget table parser |
 | 2 ✅ | **3D planet renderer** (Orbit.Render; done before phase 1) | every planet and moon renders in a test window at the screen's refresh rate; screenshots sent to you before going on |
 | 3 ✅ | App shell | window, sidebar, theme, palette, tooltips, undo toast, tray icon, single instance, Settings, About |
-| 4 | Clean | Cleanup, Purge, Installers |
+| 4 ✅ | Clean | Cleanup, Purge, Installers |
 | 5 | Apps | Uninstaller (+ leftovers), Updates (programs, Python, Node, .NET, VC++), Startup, Move |
 | 6 | Drivers | scan, Intel/NVIDIA/AMD, Windows Update drivers, backup, roll back, restore points |
 | 7 | Optimize | Analyze, Registry, Maintenance, Shutdown Scheduler |
@@ -146,6 +146,25 @@ native/
 - Checked by a UI Automation script in both themes and a narrow window, with a throwaway settings file.
 - Not done yet (later phases): the undo toast and Ctrl+Z (with the first page that changes something,
   phase 4); "Check everything now" in the tray menu (phase 9); the Orbit view and Welcome (phase 9).
+
+## Phase 4 results (16 Dec 2026)
+
+- The engine is a line-by-line port (`cleaner`, `junk`, `purge`, `programs`, `fs`), checked against
+  the Python app by `tools/parity/check_clean.py`: a fake PC in a temp folder (sparse large files,
+  junctions, locked and read-only files, zips), each side's scan, delete and Recycle Bin round trip
+  compared: 20 of 20 identical, plus 3,123 path calls and the real registry's programs.
+- The pages are a better version rather than a copy of the Python screens: one results list for all
+  three tools (WinUI ListView, virtualised, keeps its place when categories open), tick boxes on whole
+  categories, projects and folders, quick choices (Recommended / All / None, Older than a week), a
+  filter box, Open location on every item, the shield to protect a Cleanup item, live progress with
+  what's found so far, and Stop.
+- Anything deleted for good is asked about first, listing each category and its size (cookies warn
+  that you'll be signed out). Recycling isn't asked about: it can be undone.
+- Undo: the bar at the bottom after a change (Undo, 7 seconds, stays while pointed at) and Ctrl+Z
+  (newest change, asked first), restoring from the Recycle Bin; history is shared with the Python app.
+- Checked by a UI Automation script in both themes with a throwaway settings and history folder:
+  every scan, Stop, the presets, the filter and Ctrl+Z. Clean, Delete and Move weren't pressed on the
+  real PC; the delete and restore code they run is what the parity check covers.
 
 ## Known trade-offs
 
