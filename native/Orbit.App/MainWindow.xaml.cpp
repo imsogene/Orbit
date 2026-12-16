@@ -758,6 +758,10 @@ namespace winrt::Orbit::implementation
         m_tools[5].model = ::orbit::app::make_startup();
         m_tools[6].model = ::orbit::app::make_move(m_settings, [this] { SaveSettings(); });
         m_tools[7].model = ::orbit::app::make_drivers(m_settings);
+        m_tools[8].model = ::orbit::app::make_analyze();
+        m_tools[9].model = ::orbit::app::make_registry(m_settings, [this] { SaveSettings(); });
+        m_tools[10].model = ::orbit::app::make_maintenance();
+        m_tools[11].model = ::orbit::app::make_shutdown(m_settings, [this] { SaveSettings(); });
         m_listItems = single_threaded_observable_vector<IInspectable>();
         ResultsList().ItemsSource(m_listItems);
         m_undoTimer = m_dispatcher.CreateTimer();
@@ -782,6 +786,10 @@ namespace winrt::Orbit::implementation
         if (key == L"Startup Apps") return &m_tools[5];
         if (key == L"Move") return &m_tools[6];
         if (key == L"Drivers") return &m_tools[7];
+        if (key == L"Analyze") return &m_tools[8];
+        if (key == L"Registry") return &m_tools[9];
+        if (key == L"Maintenance") return &m_tools[10];
+        if (key == L"Shutdown Scheduler") return &m_tools[11];
         return nullptr;
     }
 
@@ -953,7 +961,7 @@ namespace winrt::Orbit::implementation
         const bool working = !t || t->mode != Tool::Mode::Results;
         const bool dark = Root().ActualTheme() == ElementTheme::Dark;
         auto kids = root.Children();
-        root.Padding(ThicknessHelper::FromLengths(row.indent ? 30 : 0, row.heading ? 14 : 4, 0, row.heading ? 2 : 4));
+        root.Padding(ThicknessHelper::FromLengths(row.indent ? 30.0 + 22.0 * (row.indent - 1) : 0, row.heading ? 14 : 4, 0, row.heading ? 2 : 4));
         root.MinHeight(row.heading ? 30 : 48);
 
         auto chevron = kids.GetAt(0).as<Controls::FontIcon>();

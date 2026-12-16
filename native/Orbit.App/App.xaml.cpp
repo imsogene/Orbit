@@ -4,6 +4,9 @@
 
 #include "AppMessageWindow.h"
 #include "orbit/crash_log.h"
+#include "orbit/power.h"
+
+#include <shellapi.h>
 
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
@@ -28,6 +31,20 @@ namespace winrt::Orbit::implementation
 
     void App::OnLaunched([[maybe_unused]] LaunchActivatedEventArgs const& e)
     {
+        // Orbit.exe --power sleep|hibernate: what the Shutdown Scheduler's task runs (no window).
+        {
+            int argc = 0;
+            LPWSTR* argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
+            const bool power = argv && argc >= 3 && std::wstring(argv[1]) == L"--power";
+            const std::wstring action = power ? argv[2] : L"";
+            ::LocalFree(argv);
+            if (power)
+            {
+                ::orbit::power::run_power_command(action);
+                Application::Current().Exit();
+                return;
+            }
+        }
         // One Orbit at a time: a second launch brings the first forward and exits.
         if (!::orbit::app::AppMessageWindow::claim_single_instance())
         {

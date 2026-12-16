@@ -141,7 +141,7 @@ Json last_undoable(const Json& history) {
         const Json& x = *it;
         if (!x.contains("undo") || !x["undo"].is_object() || x["undo"].empty()) continue;
         if (x.value("undone", false)) continue;
-        if (x["undo"].contains("type") && x["undo"]["type"] == "restore") continue;
+        if (x["undo"].contains("type") && (x["undo"]["type"] == "restore" || x["undo"]["type"] == "power")) continue;   // (Disarm undoes a schedule)
         return x;
     }
     return Json();

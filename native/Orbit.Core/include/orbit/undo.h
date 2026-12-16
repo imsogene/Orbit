@@ -16,7 +16,7 @@ std::string undo_label(const std::string& kind);
 bool undo_supported(const std::string& kind);
 // Undo entry h (off the UI thread). Returns (ok, message).
 std::pair<bool, std::string> undo_history_worker(const Json& h);
-// The newest entry Ctrl+Z would undo (has undo, not undone, not "restore"), or null.
+// The newest entry Ctrl+Z would undo (has undo, not undone, not "restore" or "power"), or null.
 Json last_undoable(const Json& history);
 
 }  // namespace orbit

@@ -25,6 +25,8 @@
 #include "orbit/uninstall.h"
 #include "orbit/updates.h"
 #include "orbit/drivers.h"
+#include "orbit/analyze.h"
+#include "orbit/registry_clean.h"
 #include "orbit/zip.h"
 #include "orbit/winutil.h"
 
@@ -70,7 +72,8 @@ int run_tool_mode(int argc, wchar_t** argv, bool& handled) {
     const bool no_args = mode == L"--temp-roots" || mode == L"--programs" || mode == L"--purge-roots" ||
                          mode == L"--installers" || mode == L"--purge" || mode == L"--clean-scan-times" ||
                          mode == L"--winget-list" || mode == L"--startup" ||
-                         mode == L"--uninstall-list" || mode == L"--drivers-installed" || mode == L"--drivers-scan";
+                         mode == L"--uninstall-list" || mode == L"--drivers-installed" || mode == L"--drivers-scan" ||
+                         mode == L"--registry-scan";
     if (!no_args && argc < 3) return 0;
     std::string out;
     if (mode == L"--load-settings") {
@@ -249,6 +252,33 @@ int run_tool_mode(int argc, wchar_t** argv, bool& handled) {
         const std::string bytes = orbit::zip::read(raw, orbit::fs::utf8(argv[3]));
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
         out = orbit::win::sha1_hex(bytes) + " " + std::to_string(bytes.size()) + " " + std::to_string(ms) + "ms";
+    } else if (mode == L"--analyze" && argc >= 4) {   // <root> walk|mft|auto: read-only, totals and timing
+        const std::wstring how = argv[3];
+        std::atomic<bool> cancel{false};
+        std::shared_ptr<orbit::analyze::Tree> t;
+        if (how == L"walk") t = orbit::analyze::walk(argv[2], &cancel, nullptr);
+        else if (how == L"mft") t = orbit::analyze::read_mft(argv[2], &cancel, nullptr);
+        else t = orbit::analyze::scan(argv[2], &cancel, nullptr);
+        orbit::Json r = {{"method", t->method}, {"seconds", t->seconds}, {"files", t->files}, {"folders", t->nodes.size()},
+                         {"size", t->size}, {"alloc", t->alloc}, {"hardlinks", t->hardlinks}, {"hardlink_bytes", t->hardlink_bytes}};
+        orbit::Json top = orbit::Json::array();
+        for (auto k : t->nodes[0].kids) {
+            if (top.size() >= 12) break;
+            top.push_back({orbit::fs::utf8(t->nodes[k].name), t->nodes[k].size, t->nodes[k].alloc, t->nodes[k].all_files});
+        }
+        r["top"] = top;
+        orbit::Json types = orbit::Json::object();
+        for (auto& [k, v] : t->types) types[k] = {v.files, v.size};
+        r["types"] = types;
+        orbit::Json big = orbit::Json::array();
+        for (size_t i = 0; i < t->largest.size() && i < 5; ++i)
+            big.push_back({orbit::fs::utf8(orbit::analyze::path_of(*t, t->largest[i].node) + L"\\" + t->largest[i].name), t->largest[i].size});
+        r["largest"] = big;
+        out = r.dump(1);
+    } else if (mode == L"--registry-scan") {   // read-only: every finding of the registry cleaner (parity)
+        std::atomic<bool> cancel{false};
+        orbit::Json r = orbit::regclean::scan(&cancel, nullptr);
+        out = r.dump();
     } else if (mode == L"--temp-roots") {
         orbit::Json r = orbit::Json::array();
         for (const auto& p : orbit::cleaner::temp_roots()) r.push_back(orbit::fs::utf8(p));

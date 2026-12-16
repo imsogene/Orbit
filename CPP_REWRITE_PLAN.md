@@ -76,7 +76,7 @@ native/
 | 4 ✅ | Clean | Cleanup, Purge, Installers |
 | 5 ✅ | Apps | Uninstaller (+ leftovers), Updates (programs, Python, Node, .NET, VC++), Startup, Move |
 | 6 ✅ | Drivers | scan, Intel/NVIDIA/AMD, Windows Update drivers, backup, roll back, restore points |
-| 7 | Optimize | Analyze, Registry, Maintenance, Shutdown Scheduler |
+| 7 ✅ | Optimize | Analyze, Registry, Maintenance, Shutdown Scheduler |
 | 8 | Insights | Crashes, Boot, Privacy, Health |
 | 9 | Status and the rest | Monitor (live graphs, temperatures), dashboard, health score, alerts, Orbit view, Welcome |
 | 10 | Background and release | `--autopilot`, `--scheduled-check`, self-update from GitHub, `release.ps1`; switch over |
@@ -203,6 +203,20 @@ native/
   - the page was scanned on this PC in both themes.
 - **Not yet run for real:** a driver install, a restore point, a backup, a roll back, hiding an
   update. This PC had no driver updates to offer.
+
+## Phase 7 results (16 Dec 2026)
+
+- The engines were improved before the pages were built (see `native/OPTIMIZE_ENGINE_PLAN.md`).
+  Extras chosen: a fast MFT drive scan, a registry ignore list, and three more maintenance jobs.
+- **Analyze:** reads all of C: in 3 s (Release; Python: 14 s). Hard links count once. Folders are
+  shown as a tree, with the largest files on the drive and the kinds of file.
+- **Registry:** all 225 findings on this PC are identical to Python's, and so is the report. Fixing
+  keeps Python's verify-and-roll-back method; registry transactions don't work on this PC.
+- **Maintenance and Shutdown:** no PowerShell. Explorer restarts through the Restart Manager, only
+  SSDs are trimmed, sfc and DISM show progress, and sleep runs through a Task Scheduler task.
+- **Checks:** 59 tests pass; all four pages were scanned on this PC in both themes.
+- **Not yet run for real:** the MFT reader (needs administrator rights), Recycle, Fix, maintenance
+  jobs, and arming a shutdown.
 
 ## Known trade-offs
 

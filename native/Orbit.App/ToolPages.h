@@ -1,5 +1,5 @@
 #pragma once
-// The tool pages (Clean: Cleanup, Purge, Installers; Apps: Uninstaller, Updates, Startup, Move; Drivers) as
+// The tool pages (Clean: Cleanup, Purge, Installers; Apps: Uninstaller, Updates, Startup, Move; Drivers; Optimize: Analyze, Registry, Maintenance, Shutdown) as
 // plain models, apart from the XAML: what a scan finds, which rows the results list shows, what is
 // ticked, and the actions. Scans and actions
 // run on a worker thread through the functions scanner() and job() hand out; those work on copies
@@ -133,5 +133,9 @@ std::unique_ptr<ToolModel> make_updates();
 std::unique_ptr<ToolModel> make_startup();
 std::unique_ptr<ToolModel> make_move(Json& settings, std::function<void()> save_settings);
 std::unique_ptr<ToolModel> make_drivers(Json& settings);
+std::unique_ptr<ToolModel> make_analyze();
+std::unique_ptr<ToolModel> make_registry(Json& settings, std::function<void()> save_settings);
+std::unique_ptr<ToolModel> make_maintenance();
+std::unique_ptr<ToolModel> make_shutdown(Json& settings, std::function<void()> save_settings);
 
 }  // namespace orbit::app
