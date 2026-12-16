@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Orbit.Render: the Direct3D 11 planet renderer (shaders compiled at build time into headers). -->
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{4D8E2A6B-5C1F-4B7A-8E9D-3C4B5A6D7E94}</ProjectGuid>
+    <RootNamespace>OrbitRender</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Debug'" Label="Configuration">
+    <UseDebugLibraries>true</UseDebugLibraries>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Release'" Label="Configuration">
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)include;$(IntDir)shaders;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <FxCompile>
+      <ShaderModel>5.0</ShaderModel>
+      <HeaderFileOutput>$(IntDir)shaders\%(Filename).h</HeaderFileOutput>
+      <VariableName>g_%(Filename)</VariableName>
+      <ObjectFileOutput></ObjectFileOutput>
+      <TreatWarningAsError>true</TreatWarningAsError>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)shaders;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </FxCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
+    <ClCompile><PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+    <FxCompile><DisableOptimizations>true</DisableOptimizations><EnableDebuggingInformation>true</EnableDebuggingInformation></FxCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
+    <ClCompile><PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClInclude Include="include\orbit\render\placement.h" />
+    <ClInclude Include="include\orbit\render\planets.h" />
+    <ClInclude Include="include\orbit\render\renderer.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="src\planets.cpp" />
+    <ClCompile Include="src\renderer.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="shaders\common.hlsli" />
+    <None Include="shaders\planet.hlsl" />
+    <None Include="shaders\ring.hlsl" />
+    <None Include="shaders\halo.hlsl" />
+    <None Include="shaders\final.hlsl" />
+  </ItemGroup>
+  <ItemGroup>
+    <FxCompile Include="shaders\planet_vs.hlsl"><ShaderType>Vertex</ShaderType><EntryPointName>PlanetVS</EntryPointName></FxCompile>
+    <FxCompile Include="shaders\planet_ps.hlsl"><ShaderType>Pixel</ShaderType><EntryPointName>PlanetPS</EntryPointName></FxCompile>
+    <FxCompile Include="shaders\ring_vs.hlsl"><ShaderType>Vertex</ShaderType><EntryPointName>RingVS</EntryPointName></FxCompile>
+    <FxCompile Include="shaders\ring_ps.hlsl"><ShaderType>Pixel</ShaderType><EntryPointName>RingPS</EntryPointName></FxCompile>
+    <FxCompile Include="shaders\halo_vs.hlsl"><ShaderType>Vertex</ShaderType><EntryPointName>HaloVS</EntryPointName></FxCompile>
+    <FxCompile Include="shaders\halo_ps.hlsl"><ShaderType>Pixel</ShaderType><EntryPointName>HaloPS</EntryPointName></FxCompile>
+    <FxCompile Include="shaders\final_vs.hlsl"><ShaderType>Vertex</ShaderType><EntryPointName>FinalVS</EntryPointName></FxCompile>
+    <FxCompile Include="shaders\final_ps.hlsl"><ShaderType>Pixel</ShaderType><EntryPointName>FinalPS</EntryPointName></FxCompile>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

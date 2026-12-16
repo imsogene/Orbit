@@ -1,0 +1,196 @@
+#include "pch.h"
+#include "PlanetHost.h"
+
+#include "orbit/render/renderer.h"
+
+#include <microsoft.ui.xaml.media.dxinterop.h>   // ISwapChainPanelNative
+
+#include <chrono>
+#include <cmath>
+#include <exception>
+
+namespace orbit::app {
+
+using winrt::Microsoft::UI::Xaml::Controls::SwapChainPanel;
+
+namespace {
+
+bool animations_on() {
+    BOOL on = TRUE;
+    if (!::SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0)) {
+        return true;
+    }
+    return on != FALSE;
+}
+
+}  // namespace
+
+PlanetHost::PlanetHost(SwapChainPanel const& panel, std::filesystem::path maps) : panel_(panel) {
+    renderer_ = std::make_unique<orbit::render::Renderer>(std::move(maps));
+    software_ = renderer_->software();
+    planet_ = std::wstring(renderer_->planet().id);
+
+    const float sx = panel_.CompositionScaleX() > 0 ? panel_.CompositionScaleX() : 1.f;
+    const float sy = panel_.CompositionScaleY() > 0 ? panel_.CompositionScaleY() : 1.f;
+    const auto w = static_cast<UINT>((std::max)(1.0, std::ceil(panel_.ActualWidth() * sx)));
+    const auto h = static_cast<UINT>((std::max)(1.0, std::ceil(panel_.ActualHeight() * sy)));
+    auto chain = renderer_->create_swap_chain(w, h);
+    renderer_->set_composition_scale(sx, sy);
+    width_ = w;
+    height_ = h;
+    scale_x_ = sx;
+    scale_y_ = sy;
+    winrt::check_hresult(panel_.as<ISwapChainPanelNative>()->SetSwapChain(chain.Get()));
+
+    size_token_ = panel_.SizeChanged([this](auto&&, auto&&) { update_size(); });
+    scale_token_ = panel_.CompositionScaleChanged([this](auto&&, auto&&) { update_size(); });
+    thread_ = std::jthread([this](std::stop_token st) { loop(st); });
+}
+
+PlanetHost::~PlanetHost() {
+    if (panel_) {
+        panel_.SizeChanged(size_token_);
+        panel_.CompositionScaleChanged(scale_token_);
+    }
+    thread_.request_stop();
+    if (thread_.joinable()) {
+        thread_.join();
+    }
+    if (panel_) {
+        panel_.as<ISwapChainPanelNative>()->SetSwapChain(nullptr);
+    }
+    renderer_.reset();
+}
+
+void PlanetHost::update_size() {
+    const float sx = panel_.CompositionScaleX() > 0 ? panel_.CompositionScaleX() : 1.f;
+    const float sy = panel_.CompositionScaleY() > 0 ? panel_.CompositionScaleY() : 1.f;
+    const auto w = static_cast<UINT>((std::max)(1.0, std::ceil(panel_.ActualWidth() * sx)));
+    const auto h = static_cast<UINT>((std::max)(1.0, std::ceil(panel_.ActualHeight() * sy)));
+    std::lock_guard lock(mutex_);
+    width_ = w;
+    height_ = h;
+    scale_x_ = sx;
+    scale_y_ = sy;
+    changed_ = true;
+}
+
+void PlanetHost::set_planet(std::wstring id) {
+    std::lock_guard lock(mutex_);
+    planet_ = std::move(id);
+    changed_ = true;
+}
+
+void PlanetHost::set_placement(const orbit::render::Placement& p) {
+    std::lock_guard lock(mutex_);
+    placement_ = p;
+    changed_ = true;
+}
+
+void PlanetHost::set_visible(bool visible) {
+    std::lock_guard lock(mutex_);
+    visible_ = visible;
+    changed_ = true;
+}
+
+std::wstring PlanetHost::error() const {
+    std::lock_guard lock(mutex_);
+    return error_;
+}
+
+void PlanetHost::loop(std::stop_token stop) {
+    // WIC (map loading) needs COM on this thread.
+    const HRESULT co = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    using clock = std::chrono::steady_clock;
+    const auto start = clock::now();
+    double paused_for = 0.0;              // seconds spent hidden (the spin carries on where it was)
+    auto paused_at = clock::time_point{};
+    bool waited = false;                  // has the swap chain's waitable been consumed since the last present?
+    std::wstring shown_planet;
+    UINT shown_w = 0, shown_h = 0;
+    float shown_sx = 0.f, shown_sy = 0.f;
+    bool still = !animations_on();
+    auto checked_animations = clock::now();
+
+    try {
+        while (!stop.stop_requested()) {
+            if (!waited) {
+                // Blocks until the compositor is ready for the next frame (paces to the refresh rate).
+                ::WaitForSingleObjectEx(renderer_->frame_waitable(), 1000, TRUE);
+                waited = true;
+            }
+            UINT w, h;
+            float sx, sy;
+            std::wstring planet;
+            orbit::render::Placement placement;
+            bool visible, changed;
+            {
+                std::lock_guard lock(mutex_);
+                w = width_;
+                h = height_;
+                sx = scale_x_;
+                sy = scale_y_;
+                planet = planet_;
+                placement = placement_;
+                visible = visible_;
+                changed = changed_;
+                changed_ = false;
+            }
+            const auto now = clock::now();
+            if (now - checked_animations > std::chrono::seconds(1)) {
+                const bool s = !animations_on();
+                if (s != still) {
+                    still = s;
+                    changed = true;
+                }
+                checked_animations = now;
+            }
+            if (!visible) {
+                if (paused_at == clock::time_point{}) {
+                    paused_at = now;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                continue;
+            }
+            if (paused_at != clock::time_point{}) {
+                paused_for += std::chrono::duration<double>(now - paused_at).count();
+                paused_at = {};
+            }
+            if (still && !changed) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                continue;
+            }
+            if (w != shown_w || h != shown_h) {
+                renderer_->resize(w, h);
+                shown_w = w;
+                shown_h = h;
+            }
+            if (sx != shown_sx || sy != shown_sy) {
+                renderer_->set_composition_scale(sx, sy);
+                shown_sx = sx;
+                shown_sy = sy;
+            }
+            if (planet != shown_planet) {
+                renderer_->set_planet(planet);
+                shown_planet = planet;
+            }
+            renderer_->set_placement(placement);
+            const double seconds = still ? 0.0 : std::chrono::duration<double>(now - start).count() - paused_for;
+            renderer_->render(seconds);
+            waited = false;
+        }
+    } catch (const std::exception& e) {
+        std::lock_guard lock(mutex_);
+        error_ = winrt::to_hstring(e.what()).c_str();
+        ::OutputDebugStringW((L"Orbit: planet rendering stopped: " + error_ + L"\n").c_str());
+    } catch (const winrt::hresult_error& e) {
+        std::lock_guard lock(mutex_);
+        error_ = e.message().c_str();
+        ::OutputDebugStringW((L"Orbit: planet rendering stopped: " + error_ + L"\n").c_str());
+    }
+    if (SUCCEEDED(co)) {
+        ::CoUninitialize();
+    }
+}
+
+}  // namespace orbit::app

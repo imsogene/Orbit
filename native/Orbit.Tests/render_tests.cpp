@@ -1,0 +1,178 @@
+// Draws every planet off screen and checks the pictures: the disc is there and solid, the corners
+// are see-through, the lit side (the light comes from the left) is brighter, Saturn has its rings.
+// With ORBIT_RENDER_OUT set to a folder, it also saves each planet as a PNG there and prints the GPU
+// time per frame at 1920 x 1200.
+#include "test.h"
+
+#include <objbase.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+
+#include <cstdio>
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+
+#include "orbit/render/renderer.h"
+
+using Microsoft::WRL::ComPtr;
+namespace fs = std::filesystem;
+
+namespace {
+
+fs::path maps_dir() {
+    return fs::path(__FILE__).parent_path().parent_path() / L"assets" / L"maps";
+}
+
+struct Com {
+    Com() { CoInitializeEx(nullptr, COINIT_MULTITHREADED); }
+    ~Com() { CoUninitialize(); }
+};
+
+std::optional<fs::path> out_dir() {
+    wchar_t* v = nullptr;
+    size_t n = 0;
+    if (_wdupenv_s(&v, &n, L"ORBIT_RENDER_OUT") != 0 || !v) {
+        return std::nullopt;
+    }
+    fs::path p(v);
+    std::free(v);
+    if (p.empty()) {
+        return std::nullopt;
+    }
+    fs::create_directories(p);
+    return p;
+}
+
+bool save_png(const fs::path& path, const std::vector<std::uint8_t>& rgba, UINT w, UINT h) {
+    ComPtr<IWICImagingFactory> wic;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory2, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) return false;
+    ComPtr<IWICStream> stream;
+    if (FAILED(wic->CreateStream(&stream)) || FAILED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE))) return false;
+    ComPtr<IWICBitmapEncoder> enc;
+    if (FAILED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) || FAILED(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache))) return false;
+    ComPtr<IWICBitmapFrameEncode> frame;
+    if (FAILED(enc->CreateNewFrame(&frame, nullptr)) || FAILED(frame->Initialize(nullptr))) return false;
+    // WIC's PNG encoder takes BGRA (straight alpha).
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+    if (FAILED(frame->SetSize(w, h)) || FAILED(frame->SetPixelFormat(&fmt)) || fmt != GUID_WICPixelFormat32bppBGRA) return false;
+    std::vector<std::uint8_t> bgra(rgba);
+    for (size_t i = 0; i < bgra.size(); i += 4) std::swap(bgra[i], bgra[i + 2]);
+    if (FAILED(frame->WritePixels(h, w * 4, static_cast<UINT>(bgra.size()), bgra.data()))) return false;
+    return SUCCEEDED(frame->Commit()) && SUCCEEDED(enc->Commit());
+}
+
+struct Px {
+    int r, g, b, a;
+    int lum() const { return r + g + b; }
+};
+
+Px at(const std::vector<std::uint8_t>& img, UINT w, UINT x, UINT y) {
+    const size_t i = (static_cast<size_t>(y) * w + x) * 4;
+    if (x >= w || i + 3 >= img.size()) {
+        orbit_test::fail(__FILE__, __LINE__, "pixel outside the picture");
+        return {0, 0, 0, 0};
+    }
+    const auto* p = &img[i];
+    return {p[0], p[1], p[2], p[3]};
+}
+
+// The average brightness of a small square round (x, y).
+int lum_around(const std::vector<std::uint8_t>& img, UINT w, UINT x, UINT y) {
+    int sum = 0, n = 0;
+    for (UINT j = y - 6; j <= y + 6; ++j)
+        for (UINT i = x - 6; i <= x + 6; ++i) {
+            sum += at(img, w, i, j).lum();
+            ++n;
+        }
+    return sum / n;
+}
+
+}  // namespace
+
+// The average brightness of the disc's left and right halves (x < -0.15 R and x > 0.15 R), over
+// several turns so a map's own bright and dark patches even out.
+void halves(orbit::render::Renderer& r, UINT W, UINT H, float rad, int& left, int& right) {
+    long long l = 0, rr = 0, nl = 0, nr = 0;
+    for (double t : {0.0, 6.0, 12.0, 18.0}) {
+        const auto img = r.render_offscreen(W, H, t);
+        for (UINT y = 0; y < H; y += 2)
+            for (UINT x = 0; x < W; x += 2) {
+                const float dx = (x - W / 2.f) / rad, dy = (y - H / 2.f) / rad;
+                if (dx * dx + dy * dy > 0.85f) continue;
+                const int v = at(img, W, x, y).lum();
+                if (dx < -0.15f) { l += v; ++nl; }
+                if (dx > 0.15f) { rr += v; ++nr; }
+            }
+    }
+    left = static_cast<int>(l / (std::max)(1LL, nl));
+    right = static_cast<int>(rr / (std::max)(1LL, nr));
+}
+
+TEST(render_every_planet) {
+    Com com;
+    orbit::render::Renderer r(maps_dir());
+    const auto out = out_dir();
+    constexpr UINT W = 768, H = 768;
+    // Default placement: centre, radius 0.34 of the smaller side (0.6 of that for a ringed planet).
+    const UINT cx = W / 2, cy = H / 2;
+    for (const auto& p : orbit::render::planet_catalog()) {
+        const float radf = 0.34f * W * (p.ringed ? 0.6f : 1.f);
+        const UINT rad = static_cast<UINT>(radf);
+        r.set_planet(p.id);
+        const auto img = r.render_offscreen(W, H, 3.0);
+        CHECK_EQ(img.size(), static_cast<size_t>(W) * H * 4);
+        const Px centre = at(img, W, cx, cy);
+        CHECK(centre.a == 255);                          // the disc is solid
+        CHECK(at(img, W, cx - rad / 2, cy).a == 255);
+        CHECK(at(img, W, cx, cy - rad / 2).a == 255);
+        // Corners see-through (the Sun's wide corona may leave a trace of 1-2 / 255 there).
+        const int corner_max = p.surface == orbit::render::Surface::Sun ? 3 : 0;
+        CHECK(at(img, W, 2, 2).a <= corner_max);
+        CHECK(at(img, W, W - 3, H - 3).a <= corner_max);
+        if (p.surface != orbit::render::Surface::Sun) {
+            int left = 0, right = 0;
+            halves(r, W, H, radf, left, right);
+            if (!(left > right * 1.1)) {
+                std::wprintf(L"    %s: left %d, right %d\n", std::wstring(p.name).c_str(), left, right);
+            }
+            CHECK(left > right * 1.1);                   // the light comes from the left
+            CHECK(left > 60);                            // and the lit side isn't black
+        } else {
+            CHECK(centre.lum() > 300);                   // the Sun glows
+        }
+        if (p.ringed) {
+            // The rings (1.24 to 2.27 radii) cross the planet's centre line on both sides.
+            CHECK(at(img, W, cx + rad * 18 / 10, cy).a > 0);
+            CHECK(at(img, W, cx - rad * 18 / 10, cy).a > 0);
+            CHECK(at(img, W, cx + rad * 24 / 10, cy).a == 0);   // and end there
+        }
+        if (out) {
+            CHECK(save_png(*out / (std::wstring(p.id) + L".png"), img, W, H));
+        }
+    }
+    if (out) {
+        std::printf("    renderer: %s\n", r.software() ? "WARP (software)" : "GPU");
+        for (const wchar_t* id : {L"ocean", L"saturn", L"sun", L"moon", L"rock"}) {
+            r.set_planet(id);
+            std::wprintf(L"    %-8s %.3f ms per frame at 1920 x 1200 (GPU)\n", id, r.measure_frame_ms(1920, 1200, 120));
+        }
+    }
+}
+
+TEST(render_unknown_planet_is_refused) {
+    Com com;
+    orbit::render::Renderer r(maps_dir());
+    bool threw = false;
+    try {
+        r.set_planet(L"vulcan");
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    CHECK(threw);
+    CHECK(r.planet().id == L"ocean");                    // unchanged
+}

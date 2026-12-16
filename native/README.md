@@ -23,7 +23,14 @@ Needs Visual Studio 2026 with **Desktop development with C++** and **WinUI appli
 |---|---|
 | `Orbit.Core` | static library: every scan and action, no UI |
 | `Orbit.Tests` | console test runner for Orbit.Core (exit code = number of failures) |
+| `Orbit.Render` | Direct3D 11 renderer: the 3D planets (HLSL shaders compiled at build time) |
 | `Orbit.App` | the WinUI 3 window (C++/WinRT) |
+
+The planet textures are in `assets/maps` (made by `py -3.14 tools/prepare_maps.py` from `../webui/maps`;
+credits in `../webui/maps/README.txt`). They're copied to `Assets\Maps` next to `Orbit.exe`.
+
+Set `ORBIT_RENDER_OUT` to a folder before running the tests to save a picture of every planet there
+and print the GPU time per frame.
 
 ## Run level
 

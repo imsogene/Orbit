@@ -69,9 +69,9 @@ native/
 
 | # | Phase | Done when |
 |---|---|---|
-| 0 | Toolchain and empty app | `build.ps1` builds a WinUI 3 window that runs as admin; a test project runs |
+| 0 ✅ | Toolchain and empty app (commit d571dc4) | `build.ps1` builds a WinUI 3 window that runs as admin; a test project runs |
 | 1 | Core foundations | settings/history read and written exactly like Python (round-trip tests on your real files, copied); crash log; command runner; winget table parser |
-| 2 | **3D planet renderer** | every planet and moon renders in a test window at the screen's refresh rate; screenshots sent to you before going on |
+| 2 ✅ | **3D planet renderer** (Orbit.Render; done before phase 1) | every planet and moon renders in a test window at the screen's refresh rate; screenshots sent to you before going on |
 | 3 | App shell | window, sidebar, theme, palette, tooltips, undo toast, tray icon, single instance, Settings, About |
 | 4 | Clean | Cleanup, Purge, Installers |
 | 5 | Apps | Uninstaller (+ leftovers), Updates (programs, Python, Node, .NET, VC++), Startup, Move |
@@ -93,9 +93,26 @@ native/
 - Destructive actions (registry fix, uninstall, driver install, delete) keep the same backups, Recycle Bin and
   undo as 2.0, and are ported line by line from the Python code.
 
+## Phase 2 results (16 Dec 2026)
+
+- `Orbit.Render`: Direct3D 11, every planet and moon of the Python app (16), drawn as a lit 3D sphere
+  (256 x 128 mesh, 4x MSAA, mipmapped anisotropic maps, seam-free sampling). Earth has relief, ocean
+  glint, drifting clouds and city lights; Saturn's rings are a see-through disc with shadows both
+  ways; the Sun glows with limb darkening and a corona. The light, tilt, spin speed and atmosphere
+  colours are the Python app's.
+- GPU time per frame at 1920 x 1200 (Release, this PC): 0.5 to 0.9 ms. A 120 Hz frame is 8.3 ms.
+- `Orbit.App` shows it in a SwapChainPanel drawn by its own thread at the screen's refresh rate;
+  it pauses while minimised (about 1% CPU) and draws one still frame when Windows animations are off.
+- `native/tools/prepare_maps.py` makes `native/assets/maps` from `webui/maps` at the sources' full
+  resolution, with the Python bake tools' corrections.
+- Not done yet (later phases): recovering if the graphics driver resets (drawing stops and the
+  reason is kept, the app keeps running); the black hole for the Orbit view; the zoom into the Moon
+  on Shutdown.
+
 ## Known trade-offs
 
-- The download gets bigger: about 40–60 MB for the Windows App SDK runtime plus the textures. The
-  textures are kept as compressed JPG/PNG files.
+- The download gets bigger. Measured after phase 2: the Release folder is 147 MB on disk, of which
+  about 13 MB is the planet textures (JPG/PNG) and the rest is the self-contained Windows App SDK
+  runtime. It compresses well in a zip, but it's larger than the Python exe.
 - Native code is less often flagged by antivirus than PyInstaller builds, but an unsigned exe can still
   trigger SmartScreen. Code signing is still the real fix.

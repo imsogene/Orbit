@@ -61,10 +61,12 @@
       <PrecompiledHeaderOutputFile>$(IntDir)pch.pch</PrecompiledHeaderOutputFile>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <AdditionalOptions>%(AdditionalOptions) /bigobj</AdditionalOptions>
-      <AdditionalIncludeDirectories>$(OrbitRoot)Orbit.Core\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(OrbitRoot)Orbit.Core\include;$(OrbitRoot)Orbit.Render\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
+      <!-- A map file, to turn a crash offset into a function name -->
+      <GenerateMapFile>true</GenerateMapFile>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
@@ -90,6 +92,7 @@
   <ItemGroup>
     <ClInclude Include="pch.h" />
     <ClInclude Include="resource.h" />
+    <ClInclude Include="PlanetHost.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
@@ -111,6 +114,7 @@
     <ClCompile Include="MainWindow.xaml.cpp">
       <DependentUpon>MainWindow.xaml</DependentUpon>
     </ClCompile>
+    <ClCompile Include="PlanetHost.cpp" />
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -120,12 +124,21 @@
     </Midl>
   </ItemGroup>
   <ItemGroup>
+    <!-- The planet textures, next to Orbit.exe in Assets\Maps -->
+    <CopyFileToFolders Include="..\assets\maps\*.jpg;..\assets\maps\*.png">
+      <DestinationFolders>$(OutDir)Assets\Maps</DestinationFolders>
+    </CopyFileToFolders>
+  </ItemGroup>
+  <ItemGroup>
     <ResourceCompile Include="Orbit.rc" />
     <Image Include="Orbit.ico" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Orbit.Core\Orbit.Core.vcxproj">
       <Project>{6F1C2B8E-3D4A-4E5B-9C7D-1A2B3C4D5E61}</Project>
+    </ProjectReference>
+    <ProjectReference Include="..\Orbit.Render\Orbit.Render.vcxproj">
+      <Project>{4D8E2A6B-5C1F-4B7A-8E9D-3C4B5A6D7E94}</Project>
     </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

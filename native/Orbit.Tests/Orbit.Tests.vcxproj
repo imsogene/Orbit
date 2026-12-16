@@ -27,7 +27,7 @@
   <ItemDefinitionGroup>
     <ClCompile>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(OrbitRoot)Orbit.Core\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(OrbitRoot)Orbit.Core\include;$(OrbitRoot)Orbit.Render\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -45,10 +45,14 @@
   <ItemGroup>
     <ClCompile Include="main.cpp" />
     <ClCompile Include="app_info_tests.cpp" />
+    <ClCompile Include="render_tests.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Orbit.Core\Orbit.Core.vcxproj">
       <Project>{6F1C2B8E-3D4A-4E5B-9C7D-1A2B3C4D5E61}</Project>
+    </ProjectReference>
+    <ProjectReference Include="..\Orbit.Render\Orbit.Render.vcxproj">
+      <Project>{4D8E2A6B-5C1F-4B7A-8E9D-3C4B5A6D7E94}</Project>
     </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

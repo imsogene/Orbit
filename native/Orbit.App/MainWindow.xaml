@@ -25,12 +25,21 @@
                        Style="{StaticResource CaptionTextBlockStyle}" />
         </Grid>
 
-        <StackPanel Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8">
-            <TextBlock Text="Orbit" HorizontalAlignment="Center"
-                       Style="{StaticResource DisplayTextBlockStyle}" />
-            <TextBlock x:Name="VersionLabel" Text="{x:Bind VersionText}" HorizontalAlignment="Center"
-                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                       Style="{StaticResource BodyTextBlockStyle}" />
-        </StackPanel>
+        <!-- Phase 2 test page: the 3D planet renderer, with a picker for every planet and moon -->
+        <Grid Grid.Row="1">
+            <SwapChainPanel x:Name="PlanetPanel" />
+            <StackPanel Orientation="Horizontal" Spacing="12" Margin="24,8,0,0"
+                        HorizontalAlignment="Left" VerticalAlignment="Top">
+                <ComboBox x:Name="PlanetPicker" MinWidth="200" SelectionChanged="PlanetPicker_SelectionChanged"
+                          ToolTipService.ToolTip="Choose which planet or moon to show" />
+                <TextBlock x:Name="StatusLabel" VerticalAlignment="Center"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           Style="{StaticResource CaptionTextBlockStyle}" />
+            </StackPanel>
+            <TextBlock x:Name="VersionLabel" Text="{x:Bind VersionText}" Margin="0,0,24,16"
+                       HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                       Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                       Style="{StaticResource CaptionTextBlockStyle}" />
+        </Grid>
     </Grid>
 </Window>
