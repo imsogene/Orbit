@@ -99,6 +99,19 @@ void AppMessageWindow::show_tray(bool show) {
     }
 }
 
+void AppMessageWindow::notify(const std::wstring& title, const std::wstring& text) {
+    show_tray(true);
+    if (!tray_shown_) return;
+    NOTIFYICONDATAW nid{sizeof nid};
+    nid.hWnd = hwnd_;
+    nid.uID = kTrayId;
+    nid.uFlags = NIF_INFO;
+    wcsncpy_s(nid.szInfoTitle, title.c_str(), _TRUNCATE);
+    wcsncpy_s(nid.szInfo, text.c_str(), _TRUNCATE);
+    nid.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+    ::Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
 void AppMessageWindow::menu() {
     HMENU m = ::CreatePopupMenu();
     ::AppendMenuW(m, MF_STRING, kMenuOpen, L"Open Orbit");

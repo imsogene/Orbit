@@ -24,6 +24,8 @@ public:
     AppMessageWindow& operator=(const AppMessageWindow&) = delete;
 
     void show_tray(bool show);
+    // A Windows notification from Orbit's tray icon (shown for it when it was hidden). UI thread.
+    void notify(const std::wstring& title, const std::wstring& text);
     bool tray_shown() const { return tray_shown_; }
 
 private:

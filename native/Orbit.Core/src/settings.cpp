@@ -247,7 +247,7 @@ Json sanitize_settings(std::string_view bytes, double now) {
         data["orb_room"] = std::move(out);
     }
     if (is_str_in(get(saved, "appearance"), {"system", "dark", "light"})) data["appearance"] = get(saved, "appearance");
-    for (const char* k : {"driver_backup", "autopilot_updates"})
+    for (const char* k : {"driver_backup", "autopilot_updates", "privacy_alert"})   // (privacy_alert: C++ only)
         if (get(saved, k).is_boolean()) data[k] = get(saved, k);
     if (in_zero_one(get(saved, "cleanup_section"))) data["cleanup_section"] = get(saved, "cleanup_section");
     const Json& ap = get(saved, "autopilot");

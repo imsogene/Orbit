@@ -76,6 +76,8 @@
     <ClInclude Include="include\orbit\registry_clean.h" />
     <ClInclude Include="include\orbit\maintenance.h" />
     <ClInclude Include="include\orbit\power.h" />
+    <ClInclude Include="include\orbit\insights.h" />
+    <ClInclude Include="include\orbit\dumps.h" />
     <ClInclude Include="include\orbit\drivers.h" />
     <ClInclude Include="src\drivers_internal.h" />
   </ItemGroup>
@@ -110,6 +112,8 @@
     <ClCompile Include="src\registry_clean.cpp" />
     <ClCompile Include="src\maintenance.cpp" />
     <ClCompile Include="src\power.cpp" />
+    <ClCompile Include="src\insights.cpp" />
+    <ClCompile Include="src\dumps.cpp" />
     <ClCompile Include="src\drivers.cpp" />
     <ClCompile Include="src\driver_vendors.cpp" />
     <None Include="src\py_unicode_tables.inc" />

@@ -122,6 +122,7 @@
     <ClCompile Include="AppsPages.cpp" />
     <ClCompile Include="DriversPage.cpp" />
     <ClCompile Include="OptimizePages.cpp" />
+    <ClCompile Include="InsightsPages.cpp" />
     <ClCompile Include="AppMessageWindow.cpp" />
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
   </ItemGroup>

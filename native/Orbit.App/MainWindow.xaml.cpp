@@ -762,6 +762,11 @@ namespace winrt::Orbit::implementation
         m_tools[9].model = ::orbit::app::make_registry(m_settings, [this] { SaveSettings(); });
         m_tools[10].model = ::orbit::app::make_maintenance();
         m_tools[11].model = ::orbit::app::make_shutdown(m_settings, [this] { SaveSettings(); });
+        m_tools[12].model = ::orbit::app::make_crashes();
+        m_tools[13].model = ::orbit::app::make_boot();
+        m_tools[14].model = ::orbit::app::make_privacy(m_settings, [this] { SaveSettings(); }, [this](bool on) { SetPrivacyAlert(on); });
+        m_tools[15].model = ::orbit::app::make_health();
+        SetPrivacyAlert(m_settings.contains("privacy_alert") && m_settings["privacy_alert"].is_boolean() && m_settings["privacy_alert"].get<bool>());
         m_listItems = single_threaded_observable_vector<IInspectable>();
         ResultsList().ItemsSource(m_listItems);
         m_undoTimer = m_dispatcher.CreateTimer();
@@ -771,6 +776,26 @@ namespace winrt::Orbit::implementation
             if (m_undoHover) return;   // (it stays while pointed at)
             m_undoTimer.Stop();
             UndoBar().IsOpen(false);
+        });
+    }
+
+    // The live privacy alert: while it's on, a notice (from the tray icon) when an app starts using the
+    // camera or microphone. The watcher calls from its own thread; the notice is shown on the UI thread.
+    void MainWindow::SetPrivacyAlert(bool on)
+    {
+        m_privacyWatch.reset();
+        if (!on) return;
+        auto weak = get_weak();
+        auto dq = m_dispatcher;
+        m_privacyWatch = std::make_unique<::orbit::insights::PrivacyWatch>([weak, dq](::orbit::Json const& use)
+        {
+            const std::wstring app = ::orbit::fs::wide(use.value("app", std::string("An app")));
+            const std::wstring what = ::orbit::fs::wide(use.value("cap_label", std::string("a device")));
+            dq.TryEnqueue([weak, app, what]
+            {
+                if (auto self = weak.get(); self && self->m_messages)
+                    self->m_messages->notify(app + L" is using your " + ::orbit::fs::py_lower(what), L"Orbit's live privacy alert. Turn it off on the Privacy page.");
+            });
         });
     }
 
@@ -790,6 +815,10 @@ namespace winrt::Orbit::implementation
         if (key == L"Registry") return &m_tools[9];
         if (key == L"Maintenance") return &m_tools[10];
         if (key == L"Shutdown Scheduler") return &m_tools[11];
+        if (key == L"Crashes") return &m_tools[12];
+        if (key == L"Boot") return &m_tools[13];
+        if (key == L"Privacy") return &m_tools[14];
+        if (key == L"Health") return &m_tools[15];
         return nullptr;
     }
 

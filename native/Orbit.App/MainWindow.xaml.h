@@ -16,6 +16,7 @@
 #include "AppMessageWindow.h"
 #include "PlanetHost.h"
 #include "ToolPages.h"
+#include "orbit/insights.h"
 #include "orbit/json.h"
 
 namespace winrt::Orbit::implementation
@@ -135,8 +136,10 @@ namespace winrt::Orbit::implementation
         void RunUndo(::orbit::Json entry);
         void UndoFinished(::orbit::Json entry, bool ok, std::string msg);
 
-        std::array<Tool, 12> m_tools;          // Cleanup, Purge, Installers, Uninstaller, Updates, Startup, Move, Drivers,
-                                               // Analyze, Registry, Maintenance, Shutdown
+        std::array<Tool, 16> m_tools;          // Cleanup, Purge, Installers, Uninstaller, Updates, Startup, Move, Drivers,
+                                               // Analyze, Registry, Maintenance, Shutdown, Crashes, Boot, Privacy, Health
+        std::unique_ptr<::orbit::insights::PrivacyWatch> m_privacyWatch;   // the live privacy alert, while on
+        void SetPrivacyAlert(bool on);
         std::map<std::int64_t, winrt::Microsoft::UI::Xaml::Media::ImageSource> m_iconCache;   // the list's icons
         size_t m_iconPage = SIZE_MAX;
         size_t m_busyPage = SIZE_MAX;          // the page whose scan or action is running

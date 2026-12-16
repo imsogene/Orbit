@@ -77,7 +77,7 @@ native/
 | 5 ✅ | Apps | Uninstaller (+ leftovers), Updates (programs, Python, Node, .NET, VC++), Startup, Move |
 | 6 ✅ | Drivers | scan, Intel/NVIDIA/AMD, Windows Update drivers, backup, roll back, restore points |
 | 7 ✅ | Optimize | Analyze, Registry, Maintenance, Shutdown Scheduler |
-| 8 | Insights | Crashes, Boot, Privacy, Health |
+| 8 ✅ | Insights | Crashes, Boot, Privacy, Health |
 | 9 | Status and the rest | Monitor (live graphs, temperatures), dashboard, health score, alerts, Orbit view, Welcome |
 | 10 | Background and release | `--autopilot`, `--scheduled-check`, self-update from GitHub, `release.ps1`; switch over |
 
@@ -217,6 +217,18 @@ native/
 - **Checks:** 59 tests pass; all four pages were scanned on this PC in both themes.
 - **Not yet run for real:** the MFT reader (needs administrator rights), Recycle, Fix, maintenance
   jobs, and arming a shutdown.
+
+## Phase 8 results (16 Dec 2026)
+
+- The engines were improved before the pages were built (see `native/INSIGHTS_ENGINE_PLAN.md`).
+  Extras chosen: what caused each blue screen, the stability timeline, and the live privacy alert.
+- **No PowerShell.** Crashes read in 0.1 s (Python: 1.4 s), privacy in 0.1 s (Python: up to 20 s).
+- **Parity:** crashes, boot, privacy and drives are all identical to Python on this PC.
+- **The extras:** a dump reader that names the driver each blue screen stopped in; Windows' own
+  Reliability Monitor index, by week; and a live camera and microphone alert from the tray icon.
+- **Checks:** 64 tests pass; all four pages were checked on this PC in both themes.
+- **Not yet run for real:** the dump reader, boot timings and drive wear (they need administrator
+  rights).
 
 ## Known trade-offs
 

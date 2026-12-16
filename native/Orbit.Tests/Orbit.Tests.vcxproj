@@ -54,6 +54,7 @@
     <ClCompile Include="apps_tests.cpp" />
     <ClCompile Include="drivers_tests.cpp" />
     <ClCompile Include="optimize_tests.cpp" />
+    <ClCompile Include="insights_tests.cpp" />
     <ClCompile Include="tool_modes.cpp" />
   </ItemGroup>
   <ItemGroup>

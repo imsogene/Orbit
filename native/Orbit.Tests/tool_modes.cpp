@@ -27,6 +27,8 @@
 #include "orbit/drivers.h"
 #include "orbit/analyze.h"
 #include "orbit/registry_clean.h"
+#include "orbit/insights.h"
+#include "orbit/dumps.h"
 #include "orbit/zip.h"
 #include "orbit/winutil.h"
 
@@ -278,6 +280,22 @@ int run_tool_mode(int argc, wchar_t** argv, bool& handled) {
     } else if (mode == L"--registry-scan") {   // read-only: every finding of the registry cleaner (parity)
         std::atomic<bool> cancel{false};
         orbit::Json r = orbit::regclean::scan(&cancel, nullptr);
+        out = r.dump();
+    } else if (mode == L"--insights" && argc >= 3) {   // crashes | boot | privacy | health: read-only (parity), timed
+        const std::wstring which = argv[2];
+        const auto t0 = std::chrono::steady_clock::now();
+        orbit::Json r;
+        try {
+            r = which == L"crashes" ? orbit::insights::scan_crashes()
+                : which == L"boot" ? orbit::insights::scan_boot()
+                : which == L"privacy" ? orbit::Json{{"uses", orbit::insights::scan_privacy()}}
+                : which == L"stability" ? orbit::Json{{"index", orbit::insights::stability_index()}}
+                : which == L"dumps" ? orbit::dumps::read_all()
+                : orbit::insights::scan_health();
+        } catch (const orbit::insights::NeedsAdmin& e) {
+            r = {{"needs_admin", e.what()}};
+        }
+        r["ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
         out = r.dump();
     } else if (mode == L"--temp-roots") {
         orbit::Json r = orbit::Json::array();

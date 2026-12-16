@@ -137,5 +137,9 @@ std::unique_ptr<ToolModel> make_analyze();
 std::unique_ptr<ToolModel> make_registry(Json& settings, std::function<void()> save_settings);
 std::unique_ptr<ToolModel> make_maintenance();
 std::unique_ptr<ToolModel> make_shutdown(Json& settings, std::function<void()> save_settings);
+std::unique_ptr<ToolModel> make_crashes();
+std::unique_ptr<ToolModel> make_boot();
+std::unique_ptr<ToolModel> make_privacy(Json& settings, std::function<void()> save_settings, std::function<void(bool)> set_alert);
+std::unique_ptr<ToolModel> make_health();
 
 }  // namespace orbit::app

@@ -261,7 +261,7 @@ TEST(registry_rules_helpers) {
     CHECK_EQ(rc::rules().size(), size_t(15));
 }
 
-TEST(registry_backup_round_trip_and_fixes_in_transactions) {
+TEST(registry_backup_round_trip_and_fixes_with_roll_back) {
     namespace rc = orbit::regclean;
     Scratch s;
     TestKey t;
