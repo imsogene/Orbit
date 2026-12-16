@@ -20,6 +20,10 @@
 #include "orbit/purge.h"
 #include "orbit/settings.h"
 #include "orbit/winget.h"
+#include "orbit/winget_backend.h"
+#include "orbit/startup.h"
+#include "orbit/uninstall.h"
+#include "orbit/updates.h"
 
 namespace {
 
@@ -61,7 +65,9 @@ int run_tool_mode(int argc, wchar_t** argv, bool& handled) {
     if (argc < 2) return 0;
     const std::wstring mode = argv[1];
     const bool no_args = mode == L"--temp-roots" || mode == L"--programs" || mode == L"--purge-roots" ||
-                         mode == L"--installers" || mode == L"--purge" || mode == L"--clean-scan-times";
+                         mode == L"--installers" || mode == L"--purge" || mode == L"--clean-scan-times" ||
+                         mode == L"--winget-list" || mode == L"--startup" ||
+                         mode == L"--uninstall-list";
     if (!no_args && argc < 3) return 0;
     std::string out;
     if (mode == L"--load-settings") {
@@ -108,6 +114,91 @@ int run_tool_mode(int argc, wchar_t** argv, bool& handled) {
             for (const auto& it : items) bytes += it.value("bytes", 0LL);
             out += c.id + "\t" + std::to_string(ms) + " ms\t" + std::to_string(items.size()) + " items\t" + std::to_string(bytes / 1048576) + " MB\n";
         }
+    } else if (mode == L"--winget-list") {   // read-only: what winget sees ("--winget-list cli" forces the command line)
+        const auto t0 = std::chrono::steady_clock::now();
+        orbit::Json r;
+        std::shared_ptr<orbit::wg::Backend> b;
+        try {
+            const std::wstring which = argc >= 3 ? argv[2] : L"";
+            b = which == L"cli" ? orbit::wg::make_cli_backend() : orbit::wg::backend();
+            const auto l = b->list(nullptr);
+            auto pk = [](const std::vector<orbit::wg::Pkg>& v) {
+                orbit::Json a = orbit::Json::array();
+                for (const auto& p : v)
+                    a.push_back({{"id", p.id}, {"name", p.name}, {"installed", p.installed}, {"available", p.available},
+                                 {"source", p.source}, {"unknown", p.unknown_version}, {"truncated", p.truncated}});
+                return a;
+            };
+            r = {{"backend", b->kind()}, {"upgrades", pk(l.upgrades)}, {"current", pk(l.current)},
+                 {"untracked", pk(l.untracked)}, {"note", l.note}};
+        } catch (const std::exception& e) {
+            r = {{"backend", b ? b->kind() : "none"}, {"error", e.what()}};
+        }
+        r["ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        out = r.dump(1);
+    } else if (mode == L"--startup") {   // read-only: every startup entry, verified, with impact and delays, timed
+        const auto t0 = std::chrono::steady_clock::now();
+        orbit::Json e = orbit::startup::read_entries();
+        const auto t1 = std::chrono::steady_clock::now();
+        orbit::startup::verify(e);
+        const auto t2 = std::chrono::steady_clock::now();
+        orbit::startup::add_impact(e);
+        orbit::startup::add_delays(e);
+        const auto t3 = std::chrono::steady_clock::now();
+        auto ms = [](auto a, auto b) { return std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
+        out = orbit::Json({{"entries", e}, {"read_ms", ms(t0, t1)}, {"verify_ms", ms(t1, t2)}, {"impact_ms", ms(t2, t3)}}).dump(1);
+    } else if (mode == L"--uninstall-list") {   // read-only: every program, sized, with where its icon is
+        const auto t0 = std::chrono::steady_clock::now();
+        orbit::Json p;
+        try { p = orbit::uninstall::read_programs(); } catch (const std::exception& ex) { fprintf(stderr, "read: %s\n", ex.what()); throw; }
+        const auto t1 = std::chrono::steady_clock::now();
+        try { orbit::uninstall::measure_sizes(p, nullptr); } catch (const std::exception& ex) { fprintf(stderr, "size: %s\n", ex.what()); throw; }
+        const auto t2 = std::chrono::steady_clock::now();
+        for (auto& e : p) {
+            try { e["icon_source"] = orbit::uninstall::icon_source(e); } catch (const std::exception& ex) { fprintf(stderr, "icon %s: %s\n", e["name"].get<std::string>().c_str(), ex.what()); throw; }
+        }
+        const auto t3 = std::chrono::steady_clock::now();
+        auto ms = [](auto a, auto b) { return std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
+        out = orbit::Json({{"programs", p}, {"read_ms", ms(t0, t1)}, {"size_ms", ms(t1, t2)}, {"icon_ms", ms(t2, t3)}}).dump(1);
+    } else if (mode == L"--leftovers") {   // <file>: {"removed": [...], "installed": [...]} -> find_leftovers (parity)
+        std::ifstream f(argv[2], std::ios::binary);
+        const orbit::Json in = orbit::Json::parse(std::string((std::istreambuf_iterator<char>(f)), {}));
+        orbit::uninstall::Options o;
+        o.store = false;
+        o.services_tasks = false;
+        o.app_dir = L"C:\\nonexistent-orbit-dir";
+        orbit::uninstall::set_options(o);
+        out = orbit::uninstall::find_leftovers(in["removed"], in["installed"]).dump();
+    } else if (mode == L"--norm-names") {   // <file>: JSON list of names -> [norm_name, never_offered] (parity)
+        std::ifstream f(argv[2], std::ios::binary);
+        const orbit::Json in = orbit::Json::parse(std::string((std::istreambuf_iterator<char>(f)), {}));
+        orbit::Json r = orbit::Json::array();
+        for (auto& n : in) {
+            const std::wstring wn = orbit::fs::wide(n.get<std::string>());
+            r.push_back({orbit::uninstall::norm_name(wn), orbit::uninstall::never_offered(wn)});
+        }
+        out = r.dump();
+    } else if (mode == L"--startup-info") {   // <xml file> -> parse_startup_info (parity)
+        std::ifstream f(argv[2], std::ios::binary);
+        const auto m = orbit::startup::parse_startup_info(std::string((std::istreambuf_iterator<char>(f)), {}));
+        orbit::Json r = orbit::Json::object();
+        for (const auto& [k, v] : m) r[k] = {v.cpu, v.disk};
+        out = r.dump();
+    } else if (mode == L"--updates") {   // read-only: python | node | dotnet | vc | programs
+        const std::wstring which = argv[2];
+        const auto t0 = std::chrono::steady_clock::now();
+        orbit::Json r;
+        try {
+            r = which == L"python" ? orbit::updates::check_python()
+                : which == L"node" ? orbit::updates::check_node()
+                : which == L"dotnet" ? orbit::updates::check_dotnet()
+                : which == L"vc" ? orbit::updates::check_vcredist()
+                : orbit::updates::check_programs();
+        } catch (const std::exception& e) {
+            r = {{"error", e.what()}};
+        }
+        r["ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        out = r.dump();
     } else if (mode == L"--temp-roots") {
         orbit::Json r = orbit::Json::array();
         for (const auto& p : orbit::cleaner::temp_roots()) r.push_back(orbit::fs::utf8(p));

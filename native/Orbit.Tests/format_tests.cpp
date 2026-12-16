@@ -76,7 +76,7 @@ TEST(undo_picks_the_newest_undoable_change) {
     CHECK_EQ(last_undoable(h)["title"].get<std::string>(), std::string("a"));
     CHECK(last_undoable(Json::array()).is_null());
     CHECK_EQ(undo_label("recycle_many"), std::string("Restore them from the Recycle Bin"));
-    CHECK(!undo_supported("startup"));
-    auto r = undo_history_worker(Json::parse(R"({"undo": {"type": "startup"}})"));
+    CHECK(undo_supported("startup") && undo_supported("task") && !undo_supported("plan"));
+    auto r = undo_history_worker(Json::parse(R"({"undo": {"type": "plan"}})"));
     CHECK(!r.first);
 }

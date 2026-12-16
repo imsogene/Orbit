@@ -119,6 +119,7 @@
     </ClCompile>
     <ClCompile Include="PlanetHost.cpp" />
     <ClCompile Include="ToolPages.cpp" />
+    <ClCompile Include="AppsPages.cpp" />
     <ClCompile Include="AppMessageWindow.cpp" />
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
   </ItemGroup>

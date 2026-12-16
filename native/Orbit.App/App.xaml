@@ -44,6 +44,9 @@
                             ToolTipService.ToolTip="Show it in File Explorer">
                         <FontIcon Glyph="&#xE838;" FontSize="14" />
                     </Button>
+                    <!-- (6) a program's icon, left of its name (the name moves over when it shows) -->
+                    <Image Grid.Column="2" Width="28" Height="28" HorizontalAlignment="Left" VerticalAlignment="Center"
+                           Visibility="Collapsed" />
                 </Grid>
             </DataTemplate>
         </ResourceDictionary>

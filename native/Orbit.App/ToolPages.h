@@ -1,11 +1,14 @@
 #pragma once
-// The Clean section's tools (Cleanup, Purge, Installers) as plain models, apart from the XAML: what a
-// scan finds, which rows the results list shows, what is ticked, and the action. Scans and actions
+// The tool pages (Clean: Cleanup, Purge, Installers; Apps: Uninstaller, Updates, Startup, Move) as
+// plain models, apart from the XAML: what a scan finds, which rows the results list shows, what is
+// ticked, and the actions. Scans and actions
 // run on a worker thread through the functions scanner() and job() hand out; those work on copies
 // and never touch the model, which lives on the UI thread.
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <mutex>
 #include <memory>
 #include <optional>
 #include <set>
@@ -26,7 +29,34 @@ struct ToolRow {
     bool shield = false, shielded = false;
     int indent = 0;
     std::wstring title, sub, right;
-    std::wstring path;             // what "Open location" shows (empty: no button)
+    std::wstring path;             // what "Open location" shows; an http(s) address opens in the browser
+    std::int64_t icon = 0;         // a picture from the model's icons (0: none)
+};
+
+// Program icons a scan found, keyed by the number rows carry: 32-bit BGRA, premultiplied, square.
+struct Icons {
+    std::mutex lock;
+    std::map<std::int64_t, std::pair<int, std::vector<std::uint8_t>>> pixels;   // key -> (size, BGRA)
+};
+
+// A second action beside the main one ("Search deeper", "Delay…").
+struct Extra {
+    std::string key;
+    std::wstring label, tip;
+    bool enabled = true;
+};
+
+// A file to choose before the action runs.
+struct Pick {
+    bool save = false;
+    std::wstring title, type_name, pattern, file_name;   // pattern "*.orbit"
+};
+
+// One of a few options to choose before the action runs.
+struct Choice {
+    std::wstring title, body, primary;
+    std::vector<std::wstring> options;
+    int preselected = 0;
 };
 
 struct Confirm {
@@ -74,13 +104,33 @@ public:
     virtual Job job() const = 0;
     virtual ActResult finish(const Json& out) = 0;
 
+    // More than one action: the extra buttons, and which action the next pick/choice/confirm/job is
+    // for ("" = the main one).
+    virtual std::vector<Extra> extras() const { return {}; }
+    virtual void choose(const std::string& key) { action_ = key; }
+    virtual std::optional<Pick> pick() const { return std::nullopt; }
+    virtual void picked(const std::wstring&) {}
+    virtual std::optional<Choice> choice() const { return std::nullopt; }
+    virtual void chose(int) {}
+
+    virtual std::wstring preset_tip(const std::string& key) const;
+    virtual std::wstring start_tip() const {
+        return L"Look for what can go. Scanning only reads; nothing changes until you choose";
+    }
+    virtual std::shared_ptr<Icons> icons() const { return nullptr; }
+
 protected:
     std::wstring filter_;   // lower-case words typed in the results' search box
+    std::string action_;    // the action chosen (see choose)
     bool matches(const std::wstring& text) const;
 };
 
 std::unique_ptr<ToolModel> make_cleanup(Json& settings, std::function<void()> save_settings);
 std::unique_ptr<ToolModel> make_purge();
 std::unique_ptr<ToolModel> make_installers();
+std::unique_ptr<ToolModel> make_uninstaller();
+std::unique_ptr<ToolModel> make_updates();
+std::unique_ptr<ToolModel> make_startup();
+std::unique_ptr<ToolModel> make_move(Json& settings, std::function<void()> save_settings);
 
 }  // namespace orbit::app

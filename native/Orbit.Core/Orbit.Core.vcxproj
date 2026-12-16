@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Orbit.Core: every scan and action, without any window. Plain C++20 plus Win32/COM. -->
+<!-- Orbit.Core: every scan and action, without any window. C++20 plus Win32/COM, and C++/WinRT (the same
+     CppWinRT package as the app, so both build identical winrt headers) for the Windows package
+     manager (Store apps). -->
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
@@ -10,6 +12,12 @@
     <RootNamespace>OrbitCore</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
+  <PropertyGroup>
+    <_P>$(MSBuildThisFileDirectory)..\packages\</_P>
+    <CppWinRTOptimized>true</CppWinRTOptimized>
+    <CppWinRTGenerateWindowsMetadata>false</CppWinRTGenerateWindowsMetadata>
+  </PropertyGroup>
+  <Import Project="$(_P)Microsoft.Windows.CppWinRT.3.0.260818.1\build\native\Microsoft.Windows.CppWinRT.props" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Label="Configuration">
     <ConfigurationType>StaticLibrary</ConfigurationType>
@@ -55,6 +63,14 @@
     <ClInclude Include="include\orbit\pytext.h" />
     <ClInclude Include="include\orbit\settings.h" />
     <ClInclude Include="include\orbit\winget.h" />
+    <ClInclude Include="include\orbit\winget_backend.h" />
+    <ClInclude Include="include\orbit\http.h" />
+    <ClInclude Include="include\orbit\winutil.h" />
+    <ClInclude Include="include\orbit\startup.h" />
+    <ClInclude Include="include\orbit\uninstall.h" />
+    <ClInclude Include="include\orbit\tasks.h" />
+    <ClInclude Include="include\orbit\updates.h" />
+    <ClInclude Include="include\orbit\move.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\app_info.cpp" />
@@ -74,7 +90,16 @@
     <ClCompile Include="src\pytext.cpp" />
     <ClCompile Include="src\settings.cpp" />
     <ClCompile Include="src\winget.cpp" />
+    <ClCompile Include="src\winget_backend.cpp" />
+    <ClCompile Include="src\http.cpp" />
+    <ClCompile Include="src\winutil.cpp" />
+    <ClCompile Include="src\startup.cpp" />
+    <ClCompile Include="src\uninstall.cpp" />
+    <ClCompile Include="src\tasks.cpp" />
+    <ClCompile Include="src\updates.cpp" />
+    <ClCompile Include="src\move.cpp" />
     <None Include="src\py_unicode_tables.inc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Import Project="$(_P)Microsoft.Windows.CppWinRT.3.0.260818.1\build\native\Microsoft.Windows.CppWinRT.targets" />
 </Project>

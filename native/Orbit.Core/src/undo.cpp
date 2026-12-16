@@ -3,8 +3,13 @@
 #include "orbit/cleaner.h"
 #include "orbit/fs.h"
 #include "orbit/process.h"
+#include "orbit/startup.h"
+#include "orbit/tasks.h"
 
 #include <windows.h>
+
+#include <filesystem>
+#include <fstream>
 
 namespace orbit {
 
@@ -20,6 +25,7 @@ std::string undo_label(const std::string& kind) {
         {"power", "Cancel it"},
         {"restore", "Open System Restore"},
         {"driver", "Roll back the driver"},
+        {"task", "Put the task back"},
     };
     for (const auto& [k, v] : labels)
         if (kind == k) return v;
@@ -27,7 +33,8 @@ std::string undo_label(const std::string& kind) {
 }
 
 bool undo_supported(const std::string& kind) {
-    return kind == "recycle" || kind == "recycle_many" || kind == "reg";
+    return kind == "recycle" || kind == "recycle_many" || kind == "reg" || kind == "startup" || kind == "delay" ||
+           kind == "task";
 }
 
 namespace {
@@ -73,6 +80,36 @@ std::pair<bool, std::string> undo_history_worker(const Json& h) {
             return {false, why.substr(0, 300)};
         } catch (const std::exception& e) {
             return {false, e.what()};
+        }
+    }
+    if (kind == "startup" || kind == "delay") {   // a startup entry switched, or its start delayed
+        try {
+            Json e = startup::find(u.contains("id") ? str_of(u["id"]) : "");
+            if (e.is_null()) return {false, "That startup entry no longer exists."};
+            if (kind == "startup") {
+                startup::set_enabled(e, u.contains("enabled") && u["enabled"].is_boolean() && u["enabled"].get<bool>());
+            } else {
+                const int secs = u.contains("prev") && u["prev"].is_number_integer() ? u["prev"].get<int>() : 0;
+                startup::set_delay(e, secs);
+                if (!secs) startup::set_enabled(e, true);
+            }
+            return {true, "Done."};
+        } catch (const std::exception& ex) {
+            return {false, std::string(ex.what()) == "admin" ? "That needs administrator rights." : ex.what()};
+        }
+    }
+    if (kind == "task") {   // a scheduled task removed with a leftover, saved as XML first
+        const std::wstring file = fs::wide(u.contains("file") ? str_of(u["file"]) : "");
+        std::ifstream f(std::filesystem::path(file), std::ios::binary);
+        if (!f) return {false, "The backup file is gone."};
+        std::string raw((std::istreambuf_iterator<char>(f)), {});
+        if (raw.size() < 2) return {false, "The backup file is empty."};
+        std::wstring xml(reinterpret_cast<const wchar_t*>(raw.data() + 2), (raw.size() - 2) / 2);   // (UTF-16 after its BOM)
+        try {
+            tasks::register_task(fs::wide(u.contains("path") ? str_of(u["path"]) : ""), xml);
+            return {true, "Task restored."};
+        } catch (const std::exception& ex) {
+            return {false, std::string(ex.what()) == "admin" ? "That needs administrator rights." : ex.what()};
         }
     }
     return {false, "This change can't be undone from here."};

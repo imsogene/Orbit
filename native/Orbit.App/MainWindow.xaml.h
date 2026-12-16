@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <array>
+#include <map>
 #include <atomic>
 #include <memory>
 #include <unordered_map>
@@ -126,11 +127,17 @@ namespace winrt::Orbit::implementation
         winrt::Windows::Foundation::IAsyncOperation<winrt::Microsoft::UI::Xaml::Controls::ContentDialogResult>
         ShowDialog(std::wstring const& title, std::wstring const& body, std::wstring const& primary, std::wstring const& close);
         std::wstring PickPath(bool folder);
+        std::wstring PickFile(::orbit::app::Pick const& pick);
+        winrt::fire_and_forget RunAction(std::string key);
+        winrt::Windows::Foundation::IAsyncOperation<int32_t> AskChoice(::orbit::app::Choice c);
+        winrt::Microsoft::UI::Xaml::Media::ImageSource IconFor(std::int64_t key);
         void OfferUndo(::orbit::Json const& entry);
         void RunUndo(::orbit::Json entry);
         void UndoFinished(::orbit::Json entry, bool ok, std::string msg);
 
-        std::array<Tool, 3> m_tools;           // Cleanup, Purge, Installers
+        std::array<Tool, 7> m_tools;           // Cleanup, Purge, Installers, Uninstaller, Updates, Startup, Move
+        std::map<std::int64_t, winrt::Microsoft::UI::Xaml::Media::ImageSource> m_iconCache;   // the list's icons
+        size_t m_iconPage = SIZE_MAX;
         size_t m_busyPage = SIZE_MAX;          // the page whose scan or action is running
         bool m_toolsBuilt = false;
         std::vector<::orbit::app::ToolRow> m_rows;

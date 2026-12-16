@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <thread>
 
 #include "orbit/pytext.h"
@@ -159,6 +160,98 @@ CommandResult run_cmd(const std::vector<std::string>& args, std::chrono::millise
     r.out = decode_output(r.out);
     r.err = decode_output(r.err);
     return r;
+}
+
+std::uint32_t run_streaming(const std::vector<std::string>& args, const std::function<void(const std::string&)>& on_line,
+                            const std::atomic<bool>* cancel, std::chrono::milliseconds timeout) {
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    HANDLE out_r = nullptr, out_w = nullptr;
+    if (!::CreatePipe(&out_r, &out_w, &sa, 0)) throw CommandNotFound("couldn't create pipes");
+    Handle hout_r(out_r), hout_w(out_w);
+    ::SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
+    Handle nul(::CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr));
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = nul.h;
+    si.hStdOutput = out_w;
+    si.hStdError = out_w;
+    std::wstring cmdline = widen(list2cmdline(args));
+    PROCESS_INFORMATION pi{};
+    if (!::CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                          nullptr, nullptr, &si, &pi)) {
+        const DWORD e = ::GetLastError();
+        throw CommandNotFound("couldn't start " + (args.empty() ? std::string("(nothing)") : args[0]) +
+                              " (error " + std::to_string(e) + ")");
+    }
+    Handle process(pi.hProcess), thread(pi.hThread);
+    hout_w.reset();
+
+    std::atomic<bool> done{false};
+    std::string pending;
+    std::mutex mu;
+    std::vector<std::string> lines;   // handed over from the reader to this thread
+    std::thread reader([&] {
+        char buf[4096];
+        DWORD got = 0;
+        while (::ReadFile(out_r, buf, sizeof buf, &got, nullptr) && got) {
+            pending.append(buf, got);
+            size_t start = 0;
+            for (size_t i = 0; i < pending.size(); ++i) {
+                if (pending[i] == '\n' || pending[i] == '\r') {
+                    std::string line = decode_output(std::string_view(pending).substr(start, i - start));
+                    {
+                        std::lock_guard lock(mu);
+                        lines.push_back(std::move(line));
+                    }
+                    start = i + 1;
+                }
+            }
+            pending.erase(0, start);
+        }
+        if (!pending.empty()) {
+            std::lock_guard lock(mu);
+            lines.push_back(decode_output(pending));
+        }
+        done = true;
+    });
+    auto flush = [&] {
+        std::vector<std::string> take;
+        {
+            std::lock_guard lock(mu);
+            take.swap(lines);
+        }
+        for (auto& l : take) on_line(l);
+    };
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    bool stopped = false, timed_out = false;
+    while (!done.load()) {
+        flush();
+        if (cancel && cancel->load()) {
+            stopped = true;
+            break;
+        }
+        if (std::chrono::steady_clock::now() > deadline) {
+            timed_out = true;
+            break;
+        }
+        ::Sleep(50);
+    }
+    if (stopped || timed_out) {
+        ::TerminateProcess(pi.hProcess, 1);
+        ::WaitForSingleObject(pi.hProcess, 5000);
+        for (int i = 0; i < 400 && !done.load(); ++i) {
+            ::CancelSynchronousIo(reader.native_handle());
+            ::Sleep(5);
+        }
+    }
+    reader.join();
+    flush();
+    if (timed_out) throw CommandTimeout((args.empty() ? std::string() : args[0]) + " timed out");
+    ::WaitForSingleObject(pi.hProcess, 10000);
+    DWORD code = 0;
+    ::GetExitCodeProcess(pi.hProcess, &code);
+    return code;
 }
 
 }  // namespace orbit

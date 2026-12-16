@@ -1,6 +1,7 @@
 #pragma once
 // Undoing a history entry (pdu_core.undo_history_worker and UNDO_LABELS). The C++ app can undo the
-// Recycle Bin kinds so far ("recycle", "recycle_many"); the rest come with their pages.
+// Recycle Bin kinds ("recycle", "recycle_many"), registry backups ("reg"), startup switches and
+// delays ("startup", "delay") and removed scheduled tasks ("task", new); the rest come with their pages.
 #include <string>
 #include <utility>
 

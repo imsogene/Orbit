@@ -7,6 +7,8 @@
 #include <winrt/Microsoft.UI.Interop.h>
 #include <winrt/Microsoft.UI.Xaml.Media.Animation.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
+#include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
+#include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.UI.Text.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 
@@ -15,6 +17,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <ctime>
 #include <mutex>
 #include <thread>
@@ -750,6 +753,10 @@ namespace winrt::Orbit::implementation
         m_tools[0].model = ::orbit::app::make_cleanup(m_settings, [this] { SaveSettings(); });
         m_tools[1].model = ::orbit::app::make_purge();
         m_tools[2].model = ::orbit::app::make_installers();
+        m_tools[3].model = ::orbit::app::make_uninstaller();
+        m_tools[4].model = ::orbit::app::make_updates();
+        m_tools[5].model = ::orbit::app::make_startup();
+        m_tools[6].model = ::orbit::app::make_move(m_settings, [this] { SaveSettings(); });
         m_listItems = single_threaded_observable_vector<IInspectable>();
         ResultsList().ItemsSource(m_listItems);
         m_undoTimer = m_dispatcher.CreateTimer();
@@ -769,6 +776,10 @@ namespace winrt::Orbit::implementation
         if (key == L"Cleanup") return &m_tools[0];
         if (key == L"Purge") return &m_tools[1];
         if (key == L"Installers") return &m_tools[2];
+        if (key == L"Uninstaller") return &m_tools[3];
+        if (key == L"Programs") return &m_tools[4];
+        if (key == L"Startup Apps") return &m_tools[5];
+        if (key == L"Move") return &m_tools[6];
         return nullptr;
     }
 
@@ -799,7 +810,7 @@ namespace winrt::Orbit::implementation
         StartButton().Visibility(scanning || results ? Visibility::Collapsed : Visibility::Visible);
         StartButton().IsEnabled(!Busy());
         Controls::ToolTipService::SetToolTip(StartButton(), box_value(hstring(
-            Busy() ? L"Wait until the current task finishes" : L"Look for what can go. Scanning only reads; nothing changes until you choose")));
+            Busy() ? std::wstring(L"Wait until the current task finishes") : t->model->start_tip())));
         const bool cleanup = t == &m_tools[0];
         OptionsLink().Visibility(cleanup && !scanning && !results ? Visibility::Visible : Visibility::Collapsed);
         OptionsButton().Visibility(cleanup ? Visibility::Visible : Visibility::Collapsed);
@@ -844,11 +855,7 @@ namespace winrt::Orbit::implementation
                 b.IsEnabled(!working && key != now);
                 if (key == now) b.FontWeight(winrt::Windows::UI::Text::FontWeight{ 600 });
                 Controls::ToolTipService::SetToolTip(b, box_value(hstring(
-                    key == now ? L"This is what's ticked now" :
-                    key == "all" ? L"Tick everything (protected items stay unticked)" :
-                    key == "none" ? L"Untick everything" :
-                    m_page == 0 ? L"Tick what's safe for anyone: temp files, caches, error reports, crash dumps and old installers"
-                                : L"Tick what hasn't changed in the last week")));
+                    key == now ? std::wstring(L"This is what's ticked now") : t->model->preset_tip(key))));
                 b.Click([this, key = key](auto&&, auto&&)
                 {
                     Tool* tool = ToolFor(m_page);
@@ -857,6 +864,24 @@ namespace winrt::Orbit::implementation
                     RowChanged();
                 });
                 PresetBar().Children().Append(b);
+            }
+            TickLabel().Visibility(t->model->presets().empty() ? Visibility::Collapsed : Visibility::Visible);
+            // the extra actions beside the main one
+            ExtraBar().Children().Clear();
+            for (const auto& x : t->model->extras())
+            {
+                Controls::Button b;
+                b.Content(box_value(hstring(x.label)));
+                b.Padding(ThicknessHelper::FromLengths(16, 9, 16, 9));
+                b.IsEnabled(x.enabled && !working && !Busy());
+                if (!x.tip.empty()) Controls::ToolTipService::SetToolTip(b, box_value(hstring(x.tip)));
+                b.Click([this, key = x.key](auto&&, auto&&) { RunAction(key); });
+                ExtraBar().Children().Append(b);
+            }
+            if (m_iconPage != m_page || m_listPage != m_page)
+            {
+                m_iconCache.clear();
+                m_iconPage = m_page;
             }
             RefreshList(m_listPage != m_page);
         }
@@ -976,7 +1001,46 @@ namespace winrt::Orbit::implementation
             ? L"Protected: it won't be cleaned. Click to let it be cleaned again"
             : L"Protect it: it won't be cleaned until you click here again"));
 
-        kids.GetAt(5).as<Controls::Button>().Visibility(row.path.empty() ? Visibility::Collapsed : Visibility::Visible);
+        auto open = kids.GetAt(5).as<Controls::Button>();
+        open.Visibility(row.path.empty() ? Visibility::Collapsed : Visibility::Visible);
+        const bool web = row.path.rfind(L"http://", 0) == 0 || row.path.rfind(L"https://", 0) == 0;
+        open.Content().as<Controls::FontIcon>().Glyph(web ? L"\xE774" : L"\xE838");
+        Controls::ToolTipService::SetToolTip(open, box_value(web ? L"Open its web page" : L"Show it in File Explorer"));
+
+        auto picture = kids.GetAt(6).as<Controls::Image>();
+        auto source = row.icon ? IconFor(row.icon) : nullptr;
+        picture.Source(source);
+        picture.Visibility(source ? Visibility::Visible : Visibility::Collapsed);
+        kids.GetAt(2).as<Controls::StackPanel>().Margin(ThicknessHelper::FromLengths(source ? 38 : 0, 0, 0, 0));
+    }
+
+    // A row's picture from the model's icons, made once per list.
+    Media::ImageSource MainWindow::IconFor(std::int64_t key)
+    {
+        if (auto it = m_iconCache.find(key); it != m_iconCache.end()) return it->second;
+        Tool* t = ToolFor(m_page);
+        auto icons = t ? t->model->icons() : nullptr;
+        Media::ImageSource out{ nullptr };
+        if (icons)
+        {
+            std::lock_guard g(icons->lock);
+            if (auto it = icons->pixels.find(key); it != icons->pixels.end() && it->second.first > 0)
+            {
+                const int size = it->second.first;
+                const auto& px = it->second.second;
+                Media::Imaging::WriteableBitmap bmp(size, size);
+                auto buf = bmp.PixelBuffer();
+                if (buf.Capacity() >= px.size())
+                {
+                    std::memcpy(buf.data(), px.data(), px.size());
+                    buf.Length(static_cast<uint32_t>(px.size()));
+                    bmp.Invalidate();
+                    out = bmp;
+                }
+            }
+        }
+        m_iconCache.insert_or_assign(key, out);
+        return out;
     }
 
     // A row's buttons are wired once, when its container is made; they find their row through the
@@ -1005,7 +1069,13 @@ namespace winrt::Orbit::implementation
         {
             const auto it = m_rowIndex.find(KeyOf(sender));
             if (it == m_rowIndex.end()) return;
-            const std::wstring args = L"/select,\"" + m_rows[it->second].path + L"\"";
+            const std::wstring& path = m_rows[it->second].path;
+            if (path.rfind(L"http://", 0) == 0 || path.rfind(L"https://", 0) == 0)
+            {
+                ::ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                return;
+            }
+            const std::wstring args = L"/select,\"" + path + L"\"";
             ::ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
         });
     }
@@ -1225,10 +1295,46 @@ namespace winrt::Orbit::implementation
 
     winrt::fire_and_forget MainWindow::Action_Click(IInspectable const&, RoutedEventArgs const&)
     {
+        RunAction("");
+        co_return;
+    }
+
+    // An action: the main button ("") or an extra one. A file or an option may be chosen first,
+    // then the question (if any), then the job on a worker thread.
+    winrt::fire_and_forget MainWindow::RunAction(std::string key)
+    {
         auto lifetime = get_strong();
         const size_t page = m_page;
         Tool* t = ToolFor(page);
-        if (!t || t->mode != Tool::Mode::Results || Busy() || !t->model->action().second) co_return;
+        if (!t || t->mode != Tool::Mode::Results || Busy()) co_return;
+        t->model->choose(key);
+        if (key.empty() && !t->model->action().second) co_return;
+        if (auto p = t->model->pick())
+        {
+            const std::wstring path = PickFile(*p);
+            if (path.empty()) co_return;
+            t = ToolFor(page);
+            if (!t || t->mode != Tool::Mode::Results || Busy()) co_return;
+            t->model->choose(key);
+            t->model->picked(path);
+        }
+        if (auto c = t->model->choice())
+        {
+            int32_t picked = -1;
+            try
+            {
+                picked = co_await AskChoice(*c);
+            }
+            catch (const winrt::hresult_error&)
+            {
+                co_return;
+            }
+            if (picked < 0) co_return;
+            t = ToolFor(page);
+            if (!t || t->mode != Tool::Mode::Results || Busy()) co_return;
+            t->model->choose(key);
+            t->model->chose(picked);
+        }
         if (auto c = t->model->confirm())
         {
             Controls::ContentDialogResult answer = Controls::ContentDialogResult::None;
@@ -1243,6 +1349,7 @@ namespace winrt::Orbit::implementation
             if (answer != Controls::ContentDialogResult::Primary) co_return;
             t = ToolFor(page);
             if (!t || t->mode != Tool::Mode::Results || Busy()) co_return;
+            t->model->choose(key);
         }
         auto job = t->model->job();
         t->mode = Tool::Mode::Working;
@@ -1462,6 +1569,62 @@ namespace winrt::Orbit::implementation
         if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) out = path;
         ::CoTaskMemFree(path);
         return out;
+    }
+
+    std::wstring MainWindow::PickFile(::orbit::app::Pick const& pick)
+    {
+        winrt::com_ptr<IFileDialog> dlg;
+        if (FAILED(::CoCreateInstance(pick.save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                      IID_PPV_ARGS(dlg.put()))))
+            return L"";
+        FILEOPENDIALOGOPTIONS opts = 0;
+        dlg->GetOptions(&opts);
+        dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | (pick.save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST));
+        dlg->SetTitle(pick.title.c_str());
+        COMDLG_FILTERSPEC spec[] = { { pick.type_name.c_str(), pick.pattern.c_str() }, { L"All files", L"*.*" } };
+        dlg->SetFileTypes(2, spec);
+        const std::wstring ext = pick.pattern.size() > 2 ? pick.pattern.substr(2) : L"";
+        if (!ext.empty()) dlg->SetDefaultExtension(ext.c_str());
+        if (!pick.file_name.empty()) dlg->SetFileName(pick.file_name.c_str());
+        const HWND owner = winrt::Microsoft::UI::GetWindowFromWindowId(AppWindow().Id());
+        if (dlg->Show(owner) != S_OK) return L"";
+        winrt::com_ptr<IShellItem> item;
+        if (FAILED(dlg->GetResult(item.put()))) return L"";
+        PWSTR path = nullptr;
+        std::wstring out;
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) out = path;
+        ::CoTaskMemFree(path);
+        return out;
+    }
+
+    // A dialog with a few options (radio buttons). Returns the one chosen, or -1.
+    winrt::Windows::Foundation::IAsyncOperation<int32_t> MainWindow::AskChoice(::orbit::app::Choice c)
+    {
+        auto lifetime = get_strong();
+        Controls::ContentDialog dialog;
+        dialog.XamlRoot(Root().XamlRoot());
+        dialog.RequestedTheme(Root().ActualTheme());
+        dialog.Style(Application::Current().Resources().Lookup(box_value(L"DefaultContentDialogStyle")).as<Style>());
+        dialog.Title(box_value(hstring(c.title)));
+        Controls::StackPanel panel;
+        panel.Spacing(10);
+        if (!c.body.empty())
+        {
+            Controls::TextBlock text;
+            text.Text(hstring(c.body));
+            text.TextWrapping(TextWrapping::Wrap);
+            panel.Children().Append(text);
+        }
+        Controls::RadioButtons radios;
+        for (const auto& o : c.options) radios.Items().Append(box_value(hstring(o)));
+        radios.SelectedIndex(c.preselected);
+        panel.Children().Append(radios);
+        dialog.Content(panel);
+        dialog.PrimaryButtonText(hstring(c.primary));
+        dialog.CloseButtonText(L"Cancel");
+        dialog.DefaultButton(Controls::ContentDialogButton::Primary);
+        const auto answer = co_await dialog.ShowAsync();
+        co_return answer == Controls::ContentDialogResult::Primary ? radios.SelectedIndex() : -1;
     }
 
     winrt::fire_and_forget MainWindow::CleanOptions_Click(IInspectable const&, RoutedEventArgs const&)

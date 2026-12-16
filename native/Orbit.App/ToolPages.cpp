@@ -90,6 +90,12 @@ std::wstring path_lines(const std::vector<std::wstring>& paths, size_t most) {
 
 }  // namespace
 
+std::wstring ToolModel::preset_tip(const std::string& key) const {
+    if (key == "all") return L"Tick everything (protected items stay unticked)";
+    if (key == "none") return L"Untick everything";
+    return L"Tick what hasn't changed in the last week";
+}
+
 bool ToolModel::matches(const std::wstring& text) const {
     if (filter_.empty()) return true;
     const std::wstring hay = fs::py_lower(text);
@@ -429,6 +435,12 @@ public:
 
     std::vector<std::pair<std::wstring, std::string>> presets() const override {
         return {{L"Recommended", "rec"}, {L"All", "all"}, {L"None", "none"}};
+    }
+
+    std::wstring preset_tip(const std::string& key) const override {
+        if (key == "rec")
+            return L"Tick what's safe for anyone: temp files, caches, error reports, crash dumps and old installers";
+        return ToolModel::preset_tip(key);
     }
 
     void preset(const std::string& key) override {

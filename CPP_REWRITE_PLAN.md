@@ -74,7 +74,7 @@ native/
 | 2 ✅ | **3D planet renderer** (Orbit.Render; done before phase 1) | every planet and moon renders in a test window at the screen's refresh rate; screenshots sent to you before going on |
 | 3 ✅ | App shell | window, sidebar, theme, palette, tooltips, undo toast, tray icon, single instance, Settings, About |
 | 4 ✅ | Clean | Cleanup, Purge, Installers |
-| 5 | Apps | Uninstaller (+ leftovers), Updates (programs, Python, Node, .NET, VC++), Startup, Move |
+| 5 ✅ | Apps | Uninstaller (+ leftovers), Updates (programs, Python, Node, .NET, VC++), Startup, Move |
 | 6 | Drivers | scan, Intel/NVIDIA/AMD, Windows Update drivers, backup, roll back, restore points |
 | 7 | Optimize | Analyze, Registry, Maintenance, Shutdown Scheduler |
 | 8 | Insights | Crashes, Boot, Privacy, Health |
@@ -165,6 +165,22 @@ native/
 - Checked by a UI Automation script in both themes with a throwaway settings and history folder:
   every scan, Stop, the presets, the filter and Ctrl+Z. Clean, Delete and Move weren't pressed on the
   real PC; the delete and restore code they run is what the parity check covers.
+
+## Phase 5 results (16 Dec 2026)
+
+- Each engine was improved before its page was built (see `native/APPS_ENGINE_PLAN.md`).
+- **Uninstaller:** Store apps listed; sizes measured; an uninstaller and all its helpers waited for
+  through a Job object; leftover services and scheduled tasks found too.
+- **Startup:** native signature checks (9x faster); Store-app tasks; sign-in scheduled tasks shown;
+  Task Scheduler through COM; remove an entry with Undo.
+- **Updates:** Python, Node.js, .NET and VC++ found without launching anything.
+- **Move:** same `.orbit` file as the Python app.
+- **winget's COM API was tried and refused:** it needs package identity, which an unpackaged exe
+  doesn't have. winget stays the command line.
+- **Checks:** leftovers, name rules and startup impact match Python exactly; the real PC's
+  startup and update lists match row for row; 47 tests pass; every page was scanned on this PC in
+  both themes.
+- **Not yet run for real:** uninstall, update, startup changes and Move installs.
 
 ## Known trade-offs
 
