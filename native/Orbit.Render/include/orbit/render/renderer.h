@@ -45,6 +45,11 @@ public:
     void set_planet(std::wstring_view id);                 // loads its maps the first time
     const PlanetSpec& planet() const { return *planet_; }
     void set_placement(const Placement& p) { placement_ = p; }
+    // What's behind the planet: an sRGB colour (0..1) painted by the renderer itself, or see-through
+    // (the default). WinUI shows a SwapChainPanel's see-through parts over the window's plain
+    // backdrop, not over the XAML behind it, so pages with a coloured background pass it here.
+    void set_background(float r, float g, float b) { background_ = {r, g, b, 1.f}; }
+    void set_transparent_background() { background_ = {0.f, 0.f, 0.f, 0.f}; }
 
     // Draws the planet as it is `seconds` into its spin, to the swap chain, and presents (vsync).
     void render(double seconds);
@@ -102,6 +107,7 @@ private:
     std::map<std::wstring, std::unique_ptr<Maps>, std::less<>> maps_;
     const PlanetSpec* planet_ = nullptr;
     Placement placement_;
+    struct { float r, g, b, a; } background_{0.f, 0.f, 0.f, 0.f};   // sRGB, a = 1: opaque
     std::uint32_t frame_ = 0;
 };
 

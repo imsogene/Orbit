@@ -4,6 +4,7 @@
 // out and handles input. Pauses while the window is minimised or hidden; with Windows animations
 // turned off it draws one still frame whenever something changes.
 #include <atomic>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -29,6 +30,8 @@ public:
     void set_planet(std::wstring id);                       // UI thread
     void set_placement(const orbit::render::Placement& p);  // UI thread
     void set_visible(bool visible);                         // UI thread (window shown / minimised)
+    // The page colour behind the planet (sRGB bytes); it fades over 350 ms, like the window's.
+    void set_background(std::uint8_t r, std::uint8_t g, std::uint8_t b);
     bool software() const { return software_; }
     std::wstring error() const;                             // why drawing stopped, if it did
 
@@ -48,6 +51,8 @@ private:
     orbit::render::Placement placement_;
     bool visible_ = true;
     bool changed_ = true;                                   // something to draw even when still
+    float bg_[3] = {0.f, 0.f, 0.f};                         // the colour being faded to (0..1)
+    bool has_bg_ = false;
     std::wstring error_;
 
     winrt::event_token size_token_{}, scale_token_{};

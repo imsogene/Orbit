@@ -531,7 +531,9 @@ void Renderer::draw_scene(ID3D11RenderTargetView* target, UINT width, UINT heigh
     context_->Unmap(final_cb_.Get(), 0);
 
     // --- scene (linear, premultiplied, multisampled) ---
-    const float clear[4] = {0.f, 0.f, 0.f, 0.f};
+    // The background: see-through, or the page's colour (in linear light, opaque).
+    const float clear[4] = {srgb_to_linear(background_.r) * background_.a, srgb_to_linear(background_.g) * background_.a,
+                            srgb_to_linear(background_.b) * background_.a, background_.a};
     context_->ClearRenderTargetView(scene_rtv_.Get(), clear);
     context_->ClearDepthStencilView(depth_dsv_.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
     ID3D11RenderTargetView* rtv = scene_rtv_.Get();

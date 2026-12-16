@@ -72,7 +72,7 @@ native/
 | 0 ✅ | Toolchain and empty app (commit d571dc4) | `build.ps1` builds a WinUI 3 window that runs as admin; a test project runs |
 | 1 ✅ | Core foundations | settings/history read and written exactly like Python (round-trip tests on your real files, copied); crash log; command runner; winget table parser |
 | 2 ✅ | **3D planet renderer** (Orbit.Render; done before phase 1) | every planet and moon renders in a test window at the screen's refresh rate; screenshots sent to you before going on |
-| 3 | App shell | window, sidebar, theme, palette, tooltips, undo toast, tray icon, single instance, Settings, About |
+| 3 ✅ | App shell | window, sidebar, theme, palette, tooltips, undo toast, tray icon, single instance, Settings, About |
 | 4 | Clean | Cleanup, Purge, Installers |
 | 5 | Apps | Uninstaller (+ leftovers), Updates (programs, Python, Node, .NET, VC++), Startup, Move |
 | 6 | Drivers | scan, Intel/NVIDIA/AMD, Windows Update drivers, backup, roll back, restore points |
@@ -126,6 +126,26 @@ native/
   load_settings, the port ignores it; NaN/Infinity values and integers past 64 bits aren't kept
   inside "ignore" values or history undo data; JSON text with lone surrogate escapes is read as
   unreadable (defaults), where Python accepts it.
+
+## Phase 3 results (16 Dec 2026)
+
+- The shell: sidebar sections (Clean, Apps, Drivers, Optimize, Insights, Status) with Fluent icons and
+  tooltips, each section's pages as tabs (the last one used is remembered), Settings, and About.
+- Every page shows its own 3D planet, heading, description, start button and poem: all ported word for
+  word from the Python app (`Orbit.App/ShellData.h`). The start buttons are greyed out with a tooltip
+  until each page's tools are ported (phases 4 to 9).
+- The section colours (Python's SECTION_TINTS, dark and light) fill the window and fade between
+  sections; Settings is dark on near-black, as in the Python app. The planet renderer paints the page
+  colour itself (WinUI shows a SwapChainPanel's see-through parts over the window's plain backdrop).
+- Appearance (Match Windows / Dark / Light), Minimise to the notification area, Keep screen on: the
+  settings file is written exactly as the Python app writes it.
+- Ctrl+K search: every page and action, matching every word typed (the Python palette's rule, plus
+  planet names).
+- Tray icon (Open Orbit, Quit), hide to the notification area when minimised, single instance (a second
+  launch brings the first forward), crash log for uncaught errors.
+- Checked by a UI Automation script in both themes and a narrow window, with a throwaway settings file.
+- Not done yet (later phases): the undo toast and Ctrl+Z (with the first page that changes something,
+  phase 4); "Check everything now" in the tray menu (phase 9); the Orbit view and Welcome (phase 9).
 
 ## Known trade-offs
 

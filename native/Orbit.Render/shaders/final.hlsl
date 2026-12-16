@@ -45,9 +45,9 @@ float4 FinalPS(VSOut input) : SV_Target
     float a = saturate(s.a);
     if (a <= 1.0 / 1024.0)
         return float4(0.0, 0.0, 0.0, 0.0);
-    // Soft highlight roll-off so the Sun and bright clouds don't clip hard.
+    // Clamped at full brightness, as the Python app's min(1, ...) (no tone curve: a page colour
+    // must come out exactly as the window's own).
     float3 c = s.rgb / a;
-    c = c / (1.0 + max(0.0, max(c.r, max(c.g, c.b)) - 0.85) * 0.6);
     float3 srgb = LinearToSrgb(c);
     float n = (Hash(input.clip.xy + Extra.w) - 0.5) / 255.0;
     srgb = saturate(srgb + n);

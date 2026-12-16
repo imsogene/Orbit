@@ -9,37 +9,177 @@
     mc:Ignorable="d"
     Title="Orbit">
 
-    <Window.SystemBackdrop>
-        <MicaBackdrop />
-    </Window.SystemBackdrop>
-
-    <Grid>
+    <!-- The whole window takes the section's colour (the Python app's SECTION_TINTS), fading
+         between sections. -->
+    <Grid x:Name="Root">
+        <Grid.BackgroundTransition>
+            <BrushTransition Duration="0:0:0.35" />
+        </Grid.BackgroundTransition>
+        <Grid.KeyboardAccelerators>
+            <KeyboardAccelerator Modifiers="Control" Key="K" Invoked="Search_Invoked" />
+            <KeyboardAccelerator Key="Escape" Invoked="Escape_Invoked" />
+        </Grid.KeyboardAccelerators>
         <Grid.RowDefinitions>
-            <RowDefinition Height="48" />
+            <RowDefinition Height="44" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- Title bar (the window's content extends into it) -->
-        <Grid x:Name="AppTitleBar" Grid.Row="0" Padding="16,0,0,0">
-            <TextBlock Text="Orbit" VerticalAlignment="Center"
-                       Style="{StaticResource CaptionTextBlockStyle}" />
+        <!-- Title bar: the window can be dragged by it -->
+        <Grid x:Name="AppTitleBar" Grid.Row="0" Padding="14,0,0,0">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <Image Source="ms-appx:///Assets/OrbitMark.png" Width="18" Height="18" />
+                <TextBlock Text="Orbit" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" />
+            </StackPanel>
         </Grid>
 
-        <!-- Phase 2 test page: the 3D planet renderer, with a picker for every planet and moon -->
-        <Grid Grid.Row="1">
-            <SwapChainPanel x:Name="PlanetPanel" />
-            <StackPanel Orientation="Horizontal" Spacing="12" Margin="24,8,0,0"
-                        HorizontalAlignment="Left" VerticalAlignment="Top">
-                <ComboBox x:Name="PlanetPicker" MinWidth="200" SelectionChanged="PlanetPicker_SelectionChanged"
-                          ToolTipService.ToolTip="Choose which planet or moon to show" />
-                <TextBlock x:Name="StatusLabel" VerticalAlignment="Center"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                           Style="{StaticResource CaptionTextBlockStyle}" />
-            </StackPanel>
-            <TextBlock x:Name="VersionLabel" Text="{x:Bind VersionText}" Margin="0,0,24,16"
-                       HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                       Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                       Style="{StaticResource CaptionTextBlockStyle}" />
+        <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Left" IsBackButtonVisible="Collapsed"
+                        IsSettingsVisible="True" IsPaneToggleButtonVisible="True" OpenPaneLength="232"
+                        SelectionChanged="Nav_SelectionChanged">
+            <!-- The section colour shows through the page area too (NavigationView paints its own otherwise) -->
+            <NavigationView.Resources>
+                <SolidColorBrush x:Key="NavigationViewContentBackground" Color="Transparent" />
+                <SolidColorBrush x:Key="NavigationViewContentGridBorderBrush" Color="#18FFFFFF" />
+            </NavigationView.Resources>
+            <NavigationView.AutoSuggestBox>
+                <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Search Orbit (Ctrl+K)" QueryIcon="Find"
+                                TextChanged="SearchBox_TextChanged" QuerySubmitted="SearchBox_QuerySubmitted"
+                                GotFocus="SearchBox_GotFocus"
+                                ToolTipService.ToolTip="Jump to any page or action: type a few letters, then press Enter" />
+            </NavigationView.AutoSuggestBox>
+
+            <Grid x:Name="ContentRoot" SizeChanged="ContentRoot_SizeChanged" IsTabStop="True" UseSystemFocusVisuals="False">
+                <!-- The 3D planet, drawn behind the page -->
+                <SwapChainPanel x:Name="PlanetPanel" />
+
+                <!-- A section's pages -->
+                <Grid x:Name="SectionView" Padding="36,12,36,28">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <SelectorBar x:Name="SubTabs" Grid.Row="0" SelectionChanged="SubTabs_SelectionChanged" />
+                    <StackPanel x:Name="PageText" Grid.Row="1" MaxWidth="460" Spacing="10"
+                                HorizontalAlignment="Left" VerticalAlignment="Center">
+                        <TextBlock x:Name="PageHero" Style="{StaticResource TitleLargeTextBlockStyle}" TextWrapping="Wrap" />
+                        <TextBlock x:Name="PageHint" Style="{StaticResource BodyLargeTextBlockStyle}" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <Button x:Name="StartButton" Style="{StaticResource AccentButtonStyle}" Margin="0,14,0,0"
+                                Padding="22,9" IsEnabled="False"
+                                ToolTipService.ToolTip="Not ported to the C++ version yet: it comes in a later phase" />
+                        <TextBlock x:Name="PagePoem" Margin="0,26,0,0" FontStyle="Italic" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                   Style="{StaticResource BodyTextBlockStyle}" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- Settings -->
+                <ScrollViewer x:Name="SettingsView" Visibility="Collapsed" Padding="36,20,36,28"
+                              HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+                    <StackPanel Spacing="6" MaxWidth="820" HorizontalAlignment="Left">
+                        <TextBlock Text="Settings" Style="{StaticResource TitleTextBlockStyle}" Margin="0,0,0,14" />
+
+                        <Border Style="{StaticResource SettingsCard}">
+                            <Grid ColumnSpacing="16">
+                                <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="Appearance" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="Dark or light, for the whole app, or the same as Windows"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               Style="{StaticResource CaptionTextBlockStyle}" />
+                                </StackPanel>
+                                <ComboBox x:Name="AppearanceBox" Grid.Column="1" MinWidth="170" VerticalAlignment="Center"
+                                          SelectionChanged="AppearanceBox_SelectionChanged"
+                                          ToolTipService.ToolTip="Choose dark, light, or the same as Windows">
+                                    <x:String>Match Windows</x:String>
+                                    <x:String>Dark</x:String>
+                                    <x:String>Light</x:String>
+                                </ComboBox>
+                            </Grid>
+                        </Border>
+
+                        <Border Style="{StaticResource SettingsCard}">
+                            <Grid ColumnSpacing="16">
+                                <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="Minimise to the notification area" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="Orbit waits beside the clock instead of the taskbar"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               Style="{StaticResource CaptionTextBlockStyle}" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="TraySwitch" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                              Toggled="TraySwitch_Toggled"
+                                              ToolTipService.ToolTip="Show Orbit's icon beside the clock, and hide it there when minimised" />
+                            </Grid>
+                        </Border>
+
+                        <Border Style="{StaticResource SettingsCard}">
+                            <Grid ColumnSpacing="16">
+                                <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="Keep screen on" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="The screen and PC stay awake while Orbit is open"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               Style="{StaticResource CaptionTextBlockStyle}" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="AwakeSwitch" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                              Toggled="AwakeSwitch_Toggled"
+                                              ToolTipService.ToolTip="Stop the screen turning off and the PC sleeping while Orbit is open" />
+                            </Grid>
+                        </Border>
+
+                        <Border Style="{StaticResource SettingsCard}">
+                            <Grid ColumnSpacing="16">
+                                <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="About Orbit" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="The planets, their poems and the credits"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               Style="{StaticResource CaptionTextBlockStyle}" />
+                                </StackPanel>
+                                <Button Grid.Column="1" Content="Open" Click="About_Click" MinWidth="96"
+                                        ToolTipService.ToolTip="The planets, their poems and the credits" />
+                            </Grid>
+                        </Border>
+
+                        <TextBlock x:Name="VersionLabel" Text="{x:Bind VersionText}" Margin="2,12,0,0"
+                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                   Style="{StaticResource CaptionTextBlockStyle}" />
+                    </StackPanel>
+                </ScrollViewer>
+
+                <TextBlock x:Name="StatusLabel" Margin="0,0,24,14" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                           Foreground="{ThemeResource TextFillColorTertiaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+            </Grid>
+        </NavigationView>
+
+        <!-- About Orbit, over everything (Esc, the x, or a click outside closes it) -->
+        <Grid x:Name="AboutOverlay" Grid.Row="0" Grid.RowSpan="2" Visibility="Collapsed"
+              Background="{ThemeResource SmokeFillColorDefaultBrush}" Tapped="AboutOverlay_Tapped">
+            <Border x:Name="AboutCard" MaxWidth="640" Margin="40" CornerRadius="12" Padding="28,22"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Tapped="AboutCard_Tapped">
+                <Grid RowSpacing="12">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                    <Grid>
+                        <StackPanel Orientation="Horizontal" Spacing="14">
+                            <Image Source="ms-appx:///Assets/OrbitMark.png" Width="44" Height="44" />
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="AboutTitle" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                <TextBlock x:Name="AboutTagline" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           Style="{StaticResource CaptionTextBlockStyle}" />
+                            </StackPanel>
+                        </StackPanel>
+                        <Button HorizontalAlignment="Right" VerticalAlignment="Top" Click="AboutClose_Click"
+                                Style="{StaticResource SubtleButtonStyle}" Padding="8" ToolTipService.ToolTip="Close (Esc)">
+                            <FontIcon Glyph="&#xE711;" FontSize="14" />
+                        </Button>
+                    </Grid>
+                    <ScrollViewer Grid.Row="1" MaxHeight="520">
+                        <StackPanel x:Name="AboutList" Spacing="10" Padding="0,0,12,0" />
+                    </ScrollViewer>
+                </Grid>
+            </Border>
         </Grid>
     </Grid>
 </Window>

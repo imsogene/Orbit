@@ -5,6 +5,7 @@
 
 #include <microsoft.ui.xaml.media.dxinterop.h>   // ISwapChainPanelNative
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <exception>
@@ -93,6 +94,15 @@ void PlanetHost::set_visible(bool visible) {
     changed_ = true;
 }
 
+void PlanetHost::set_background(std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+    std::lock_guard lock(mutex_);
+    bg_[0] = r / 255.f;
+    bg_[1] = g / 255.f;
+    bg_[2] = b / 255.f;
+    has_bg_ = true;
+    changed_ = true;
+}
+
 std::wstring PlanetHost::error() const {
     std::lock_guard lock(mutex_);
     return error_;
@@ -110,6 +120,9 @@ void PlanetHost::loop(std::stop_token stop) {
     UINT shown_w = 0, shown_h = 0;
     float shown_sx = 0.f, shown_sy = 0.f;
     bool still = !animations_on();
+    float shown_bg[3] = {0.f, 0.f, 0.f};
+    bool shown_has_bg = false;
+    auto last_frame = clock::now();
     auto checked_animations = clock::now();
 
     try {
@@ -123,7 +136,8 @@ void PlanetHost::loop(std::stop_token stop) {
             float sx, sy;
             std::wstring planet;
             orbit::render::Placement placement;
-            bool visible, changed;
+            bool visible, changed, has_bg;
+            float bg[3];
             {
                 std::lock_guard lock(mutex_);
                 w = width_;
@@ -134,6 +148,10 @@ void PlanetHost::loop(std::stop_token stop) {
                 placement = placement_;
                 visible = visible_;
                 changed = changed_;
+                has_bg = has_bg_;
+                bg[0] = bg_[0];
+                bg[1] = bg_[1];
+                bg[2] = bg_[2];
                 changed_ = false;
             }
             const auto now = clock::now();
@@ -156,7 +174,25 @@ void PlanetHost::loop(std::stop_token stop) {
                 paused_for += std::chrono::duration<double>(now - paused_at).count();
                 paused_at = {};
             }
-            if (still && !changed) {
+            // The background colour eases to the new one over about 350 ms (at once when still).
+            bool fading = false;
+            if (has_bg) {
+                if (!shown_has_bg || still) {
+                    std::copy(bg, bg + 3, shown_bg);
+                    shown_has_bg = true;
+                } else {
+                    const double dt = std::chrono::duration<double>(now - last_frame).count();
+                    const float k = static_cast<float>(std::clamp(dt / 0.35 * 3.0, 0.0, 1.0));   // (about 95% in 350 ms)
+                    for (int c = 0; c < 3; ++c) {
+                        shown_bg[c] += (bg[c] - shown_bg[c]) * k;
+                        if (std::abs(bg[c] - shown_bg[c]) > 0.5f / 255.f) fading = true;
+                        else shown_bg[c] = bg[c];
+                    }
+                }
+                renderer_->set_background(shown_bg[0], shown_bg[1], shown_bg[2]);
+            }
+            last_frame = now;
+            if (still && !changed && !fading) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(30));
                 continue;
             }
