@@ -495,9 +495,9 @@ void Renderer::draw_scene(ID3D11RenderTargetView* target, UINT width, UINT heigh
     if (orbit_.on) {
         draw_orbit(width, height, seconds);
     } else {
-        // A ringed planet is drawn at 0.6 of the size so its rings fit where the planet would (as in
-        // the Python app).
-        const float ring_scale = planet_->ringed ? 0.6f : 1.f;
+        // A ringed planet is drawn at the placement's ring scale (0.6 by default, so its rings fit
+        // where the planet would, as in the Python app).
+        const float ring_scale = planet_->ringed ? placement_.ring_scale : 1.f;
         const float radius_px = (std::max)(1.f, placement_.radius * ring_scale * (std::min)(w, h));
         draw_planet(*planet_, placement_.center_x * w, placement_.center_y * h, radius_px, width, height, seconds, placement_.dim);
     }

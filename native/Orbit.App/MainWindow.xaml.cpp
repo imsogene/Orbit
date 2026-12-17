@@ -304,10 +304,12 @@ namespace winrt::Orbit::implementation
         }
         catch (const std::exception& e)
         {
-            StatusLabel().Text(L"3D planets unavailable: " + winrt::to_hstring(e.what()));
+            m_statusNote = L"3D planets unavailable: " + ::orbit::fs::wide(e.what());
+            ShowStatus();
             return;
         }
-        StatusLabel().Text(m_planets->software() ? L"Software rendering (no usable graphics card)" : L"");
+        m_statusNote = m_planets->software() ? L"Software rendering (no usable graphics card)" : L"";
+        ShowStatus();
         m_planets->set_planet(std::wstring(kPages[m_page].planet));
         if (m_orbit)
         {
@@ -460,6 +462,7 @@ namespace winrt::Orbit::implementation
         }
         UpdatePlacement();
         RenderTool();
+        ShowStatus();
     }
 
     void MainWindow::ShowSettings()
@@ -468,6 +471,7 @@ namespace winrt::Orbit::implementation
         m_section = -1;
         SectionView().Visibility(Visibility::Collapsed);
         SettingsView().Visibility(Visibility::Visible);
+        ShowStatus();
         if (Nav().SelectedItem() != Nav().SettingsItem())
         {
             m_updating = true;
@@ -592,6 +596,7 @@ namespace winrt::Orbit::implementation
         m_section = kOrbitSection;
         SectionView().Visibility(Visibility::Collapsed);
         SettingsView().Visibility(Visibility::Collapsed);
+        ShowStatus();
         if (Nav().SelectedItem() != Nav().MenuItems().GetAt(0))
         {
             m_updating = true;
@@ -827,10 +832,17 @@ namespace winrt::Orbit::implementation
         const double w = ContentRoot().ActualWidth(), h = ContentRoot().ActualHeight();
         if (w <= 0 || h <= 0) return;
         ::orbit::render::Placement p;
-        // How far the planet reaches either side of its centre, in planet radii as placed: a ringed
-        // planet is drawn at 0.6 and its rings reach 2.27 of that (see Placement).
+        // A ringed planet (Saturn) is drawn as big as the others, its centre on the right edge: its
+        // left half and its rings show (reaching 2.27 radii), shrunk when they would reach too far.
         const auto* spec = ::orbit::render::find_planet(kPages[m_page].planet);
-        const double reach = spec && spec->ringed ? 0.6 * ::orbit::render::kRingOuter : 1.0;
+        const bool ringed = spec && spec->ringed;
+        const auto halfRinged = [&](float radius, double room) {
+            p.ring_scale = 1.f;
+            p.radius = radius;
+            const double r = radius * (std::min)(w, h) * ::orbit::render::kRingOuter;
+            if (r > room) p.radius = static_cast<float>(radius * room / r);
+            p.center_x = 1.f;
+        };
         const double textRight = 36 + 460 + 40;                // the page text's column and a gap
         if (OnStatusPage())
         {
@@ -841,12 +853,19 @@ namespace winrt::Orbit::implementation
                 p.radius = static_cast<float>((*sun)[2] / (std::min)(w, h));
             }
         }
+        else if (w >= 900 && ringed)
+        {
+            halfRinged(0.30f, w - textRight);                   // (the rings stop short of the text)
+            p.center_y = 0.52f;
+            PageText().VerticalAlignment(VerticalAlignment::Center);
+            PageText().HorizontalAlignment(HorizontalAlignment::Left);
+        }
         else if (w >= 900)
         {
             // As big as 0.30 of the smaller side, but never over the text: shrunk to fit between the
             // text and the right edge when the window is too narrow for that.
             p.radius = 0.30f;
-            double r = p.radius * (std::min)(w, h) * reach;    // how far it reaches either side, in pixels
+            double r = p.radius * (std::min)(w, h);             // how far it reaches either side, in pixels
             const double room = w - textRight - 24;
             if (2 * r > room)
             {
@@ -864,6 +883,7 @@ namespace winrt::Orbit::implementation
         {
             p.radius = 0.24f;
             p.center_x = 0.5f;
+            if (ringed) halfRinged(0.24f, w - 24);
             p.center_y = 0.34f;
             PageText().VerticalAlignment(VerticalAlignment::Bottom);
             PageText().HorizontalAlignment(HorizontalAlignment::Center);
@@ -1499,9 +1519,17 @@ namespace winrt::Orbit::implementation
         return nullptr;
     }
 
-    void MainWindow::SetStatus(std::wstring const& text)
+    void MainWindow::SetStatus(std::wstring const& text, size_t page)
     {
-        StatusLabel().Text(hstring(text));
+        m_statusText = text;
+        m_statusView = page == SIZE_MAX ? StatusView() : static_cast<int64_t>(page);
+        ShowStatus();
+    }
+
+    void MainWindow::ShowStatus()
+    {
+        const bool here = !m_statusText.empty() && m_statusView == StatusView();
+        StatusLabel().Text(hstring(here ? m_statusText : m_statusNote));
     }
 
     void MainWindow::RenderTool()
@@ -2025,7 +2053,7 @@ namespace winrt::Orbit::implementation
         t->line = L"Starting…";
         t->frac = -1;
         m_busyPage = page;
-        SetStatus(L"Scanning. Nothing is changed while scanning.");
+        SetStatus(L"Scanning. Nothing is changed while scanning.", page);
         RenderTool();
         auto scanner = t->model->scanner();
         auto cancel = t->cancel;
@@ -2063,19 +2091,19 @@ namespace winrt::Orbit::implementation
         if (t->cancel && *t->cancel)
         {
             t->mode = Tool::Mode::Idle;
-            SetStatus(L"Scan stopped. Nothing was changed.");
+            SetStatus(L"Scan stopped. Nothing was changed.", page);
         }
         else if (!error.empty())
         {
             t->mode = Tool::Mode::Idle;
-            SetStatus(L"The scan failed: " + ::orbit::fs::wide(error));
+            SetStatus(L"The scan failed: " + ::orbit::fs::wide(error), page);
             RecordResults(*t->model, true);
         }
         else
         {
             t->model->set_result(std::move(result));
             t->mode = Tool::Mode::Results;
-            SetStatus(t->model->scan_status());
+            SetStatus(t->model->scan_status(), page);
             RecordResults(*t->model, false);
         }
         if (page == m_page) m_listPage = SIZE_MAX;   // (a fresh list)
@@ -2210,7 +2238,7 @@ namespace winrt::Orbit::implementation
         t->line.clear();
         t->frac = 0;
         m_busyPage = page;
-        SetStatus(L"Working…");
+        SetStatus(L"Working…", page);
         RenderTool();
         FILETIME ft;
         ::GetSystemTimePreciseAsFileTime(&ft);
@@ -2249,7 +2277,7 @@ namespace winrt::Orbit::implementation
         if (!error.empty())
         {
             t->mode = Tool::Mode::Results;
-            SetStatus(L"It didn't finish: " + ::orbit::fs::wide(error));
+            SetStatus(L"It didn't finish: " + ::orbit::fs::wide(error), page);
             ShowDialog(L"It didn't finish", ::orbit::fs::wide(error), L"", L"Close");
         }
         else
@@ -2257,7 +2285,7 @@ namespace winrt::Orbit::implementation
             auto done = t->model->finish(result);
             t->mode = done.back_to_planet ? Tool::Mode::Idle : Tool::Mode::Results;
             t->note = done.note;
-            SetStatus(done.status);
+            SetStatus(done.status, page);
             if (done.warning) ShowDialog(done.warning->title, done.warning->body, L"", L"Close");
             if (done.back_to_planet && !done.note.empty() && page == m_page)
             {

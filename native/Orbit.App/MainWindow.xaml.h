@@ -129,7 +129,12 @@ namespace winrt::Orbit::implementation
         void JobDone(size_t page, ::orbit::Json result, std::string error, double started);
         ::orbit::app::Progress ProgressFor(size_t page);
         bool Busy() const { return m_busyPage != SIZE_MAX; }
-        void SetStatus(std::wstring const& text);
+        // The status line (bottom right) belongs to the view it was set on, or to the given tool page:
+        // it shows only there, and comes back on returning (a finished scan's "Found 14 updates" doesn't
+        // follow to every other page).
+        void SetStatus(std::wstring const& text, size_t page = SIZE_MAX);
+        void ShowStatus();
+        int64_t StatusView() const { return m_section < 0 ? m_section : static_cast<int64_t>(m_page); }
         winrt::Windows::Foundation::IAsyncOperation<winrt::Microsoft::UI::Xaml::Controls::ContentDialogResult>
         ShowDialog(std::wstring const& title, std::wstring const& body, std::wstring const& primary, std::wstring const& close);
         std::wstring PickPath(bool folder);
@@ -254,6 +259,9 @@ namespace winrt::Orbit::implementation
         ::orbit::Json m_settings;
         int m_section = 0;                 // -1: Settings
         size_t m_page = 0;                 // index into kPages
+        std::wstring m_statusText;         // the status line, and the view it belongs to (see SetStatus)
+        int64_t m_statusView = 0;
+        std::wstring m_statusNote;         // shown everywhere when no view has a message (no 3D planets)
         std::vector<size_t> m_lastPage;    // each section's last page
         bool m_updating = false;           // (setting controls from code: ignore their events)
         bool m_windowVisible = true;

@@ -406,7 +406,7 @@ namespace winrt::Orbit::implementation
         auto job = t->model->job();
         m_busyPage = page;
         m_stageDisarm.IsEnabled(false);
-        SetStatus(L"Cancelling…");
+        SetStatus(L"Cancelling…", page);
         auto weak = get_weak();
         auto dq = m_dispatcher;
         std::thread([job, weak, dq, page]
@@ -430,13 +430,13 @@ namespace winrt::Orbit::implementation
                 if (!tool) return;
                 if (!error.empty())
                 {
-                    self->SetStatus(L"It didn't finish: " + ::orbit::fs::wide(error));
+                    self->SetStatus(L"It didn't finish: " + ::orbit::fs::wide(error), page);
                     self->ShowDialog(L"It didn't finish", ::orbit::fs::wide(error), L"", L"Close");
                 }
                 else
                 {
                     auto done = tool->model->finish(*result);
-                    self->SetStatus(done.status);
+                    self->SetStatus(done.status, page);
                     if (done.warning) self->ShowDialog(done.warning->title, done.warning->body, L"", L"Close");
                 }
                 self->RenderTool();
