@@ -12,7 +12,9 @@
 #include <iterator>
 #include <string>
 
+#include "orbit/app_info.h"
 #include "orbit/crash_log.h"
+#include "orbit/fs.h"
 #include "orbit/history.h"
 #include "orbit/process.h"
 #include "orbit/settings.h"
@@ -115,7 +117,8 @@ TEST(crash_log_format_and_trim) {
     CHECK_EQ(path.parent_path(), s.dir);
     const auto text = read_all(path);
     CHECK(text.rfind("---- ", 0) == 0);
-    CHECK(text.find("  version 2.0.0  during a test\r\nfirst line\r\nsecond line\r\n") != std::string::npos);
+    const std::wstring_view v = orbit::kAppVersion;   // (whatever the version is now)
+    CHECK(text.find("  version " + orbit::fs::utf8(std::wstring(v)) + "  during a test\r\nfirst line\r\nsecond line\r\n") != std::string::npos);
     // Past 512 KB, the newest half is kept.
     {
         std::ofstream big(path, std::ios::binary | std::ios::app);
