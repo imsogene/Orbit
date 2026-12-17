@@ -14,6 +14,10 @@
 #include "final_vs.h"
 #include "halo_ps.h"
 #include "halo_vs.h"
+#include "hole_ps.h"
+#include "hole_vs.h"
+#include "sky_ps.h"
+#include "sky_vs.h"
 #include "planet_ps.h"
 #include "planet_vs.h"
 #include "ring_ps.h"
@@ -52,8 +56,16 @@ struct FrameConstants {
     XMFLOAT4 ring_tint;
     XMFLOAT4 extra;
     XMFLOAT4 viewport;
+    XMFLOAT4 fade;
 };
-static_assert(sizeof(FrameConstants) == 4 * 64 + 9 * 16, "FrameConstants must match common.hlsli");
+static_assert(sizeof(FrameConstants) == 4 * 64 + 10 * 16, "FrameConstants must match common.hlsli");
+
+// Keep in step with OrbitConstants in shaders/orbit.hlsli.
+struct OrbitConstants {
+    XMFLOAT4 hole;    // centre (px), shadow radius (px), tilt
+    XMFLOAT4 clock;   // time, star cell (px), the view's slope over the disc, march steps
+    XMFLOAT4 page;    // page colour (linear), px per layout pixel
+};
 static_assert(sizeof(FrameConstants) % 16 == 0);
 
 struct QuadConstants {
@@ -135,6 +147,10 @@ void Renderer::create_pipeline() {
     check(device_->CreatePixelShader(g_halo_ps, sizeof g_halo_ps, nullptr, &halo_ps_), "halo PS");
     check(device_->CreateVertexShader(g_final_vs, sizeof g_final_vs, nullptr, &final_vs_), "final VS");
     check(device_->CreatePixelShader(g_final_ps, sizeof g_final_ps, nullptr, &final_ps_), "final PS");
+    check(device_->CreateVertexShader(g_sky_vs, sizeof g_sky_vs, nullptr, &sky_vs_), "sky VS");
+    check(device_->CreatePixelShader(g_sky_ps, sizeof g_sky_ps, nullptr, &sky_ps_), "sky PS");
+    check(device_->CreateVertexShader(g_hole_vs, sizeof g_hole_vs, nullptr, &hole_vs_), "hole VS");
+    check(device_->CreatePixelShader(g_hole_ps, sizeof g_hole_ps, nullptr, &hole_ps_), "hole PS");
 
     const D3D11_INPUT_ELEMENT_DESC layout[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
@@ -152,6 +168,7 @@ void Renderer::create_pipeline() {
     make_cb(sizeof(FrameConstants), frame_cb_);
     make_cb(sizeof(QuadConstants), halo_cb_);
     make_cb(sizeof(FinalConstants), final_cb_);
+    make_cb(sizeof(OrbitConstants), orbit_cb_);
 
     D3D11_SAMPLER_DESC s{};
     s.Filter = D3D11_FILTER_ANISOTROPIC;
@@ -454,25 +471,76 @@ void Renderer::ensure_targets(UINT width, UINT height) {
 
 void Renderer::draw_scene(ID3D11RenderTargetView* target, UINT width, UINT height, double seconds, bool straight) {
     ensure_targets(width, height);
-    const PlanetSpec& p = *planet_;
-    const Maps& maps = maps_for(p);
-
-    // Camera: looks straight at the planet; the projection is shifted so the planet sits at its
-    // placement without being seen at an angle.
     const float w = static_cast<float>(width), h = static_cast<float>(height);
-    // A ringed planet is drawn at 0.6 of the size so its rings fit where the planet would (as in
-    // the Python app).
-    const float ring_scale = p.ringed ? 0.6f : 1.f;
-    const float radius_px = (std::max)(1.f, placement_.radius * ring_scale * (std::min)(w, h));
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    FinalConstants fin{{straight ? 1.f : 0.f, 0.f, 0.f, 0.f}};
+    check(context_->Map(final_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "map final");
+    std::memcpy(mapped.pData, &fin, sizeof fin);
+    context_->Unmap(final_cb_.Get(), 0);
+
+    // --- scene (linear, premultiplied, multisampled) ---
+    // The background: see-through, or the page's colour (in linear light, opaque).
+    const float clear[4] = {srgb_to_linear(background_.r) * background_.a, srgb_to_linear(background_.g) * background_.a,
+                            srgb_to_linear(background_.b) * background_.a, background_.a};
+    context_->ClearRenderTargetView(scene_rtv_.Get(), clear);
+    ID3D11RenderTargetView* rtv = scene_rtv_.Get();
+    context_->OMSetRenderTargets(1, &rtv, depth_dsv_.Get());
+    const D3D11_VIEWPORT vp{0.f, 0.f, w, h, 0.f, 1.f};
+    context_->RSSetViewports(1, &vp);
+
+    if (orbit_.on) {
+        draw_orbit(width, height, seconds);
+    } else {
+        // A ringed planet is drawn at 0.6 of the size so its rings fit where the planet would (as in
+        // the Python app).
+        const float ring_scale = planet_->ringed ? 0.6f : 1.f;
+        const float radius_px = (std::max)(1.f, placement_.radius * ring_scale * (std::min)(w, h));
+        draw_planet(*planet_, placement_.center_x * w, placement_.center_y * h, radius_px, width, height, seconds, 0.f);
+    }
+
+    // --- resolve, then to the 8-bit target ---
+    ID3D11ShaderResourceView* none[6] = {};
+    context_->PSSetShaderResources(0, 6, none);
+    context_->OMSetRenderTargets(0, nullptr, nullptr);
+    if (samples_ > 1) {
+        context_->ResolveSubresource(resolved_.Get(), 0, scene_.Get(), 0, kSceneFormat);
+    } else {
+        context_->CopyResource(resolved_.Get(), scene_.Get());
+    }
+    const float blend_factor[4] = {0.f, 0.f, 0.f, 0.f};
+    context_->OMSetRenderTargets(1, &target, nullptr);
+    context_->OMSetBlendState(blend_opaque_.Get(), blend_factor, 0xFFFFFFFF);
+    context_->OMSetDepthStencilState(depth_off_.Get(), 0);
+    context_->RSSetState(raster_none_.Get());
+    context_->IASetInputLayout(nullptr);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11Buffer* fcbs[2] = {frame_cb_.Get(), final_cb_.Get()};
+    context_->PSSetConstantBuffers(0, 2, fcbs);
+    ID3D11ShaderResourceView* scene_srv = resolved_srv_.Get();
+    context_->PSSetShaderResources(0, 1, &scene_srv);
+    context_->VSSetShader(final_vs_.Get(), nullptr, 0);
+    context_->PSSetShader(final_ps_.Get(), nullptr, 0);
+    context_->Draw(3, 0);
+    context_->PSSetShaderResources(0, 1, none);
+    context_->OMSetRenderTargets(0, nullptr, nullptr);
+}
+
+// One planet: its glow, the lit sphere, its rings. Its own camera looks straight at it, the
+// projection shifted so it sits at (cx, cy) without being seen at an angle.
+void Renderer::draw_planet(const PlanetSpec& p, float cx, float cy, float radius_px, UINT width, UINT height, double seconds,
+                           float dim) {
+    const Maps& maps = maps_for(p);
+    const float w = static_cast<float>(width), h = static_cast<float>(height);
+    radius_px = (std::max)(1.f, radius_px);
     const float s = radius_px / (h * 0.5f);                       // radius in NDC (y)
     const float t = std::tan(kFovY * 0.5f);
     const float dist = std::sqrt(1.f + 1.f / (s * t * s * t));    // camera distance for that size
     const XMMATRIX view = XMMatrixLookAtRH(XMVectorSet(0, 0, dist, 1), XMVectorZero(), XMVectorSet(0, 1, 0, 0));
     const float near_z = (std::max)(0.05f, dist - kRingOuter - 0.5f);
     const float far_z = dist + kRingOuter + 0.5f;
-    const float ox = placement_.center_x * 2.f - 1.f, oy = 1.f - placement_.center_y * 2.f;
+    const float ox = cx / w * 2.f - 1.f, oy = 1.f - cy / h * 2.f;
     const XMMATRIX proj = XMMatrixPerspectiveFovRH(kFovY, w / h, near_z, far_z) * XMMatrixTranslation(ox, oy, 0.f);
-    const XMMATRIX view_proj = view * proj;
 
     // The planet: turned on its axis, then tipped (north pole towards the viewer by kTilt).
     const double day = static_cast<double>(p.day_seconds);
@@ -512,6 +580,7 @@ void Renderer::draw_scene(ID3D11RenderTargetView* target, UINT width, UINT heigh
     fc.extra = {static_cast<float>(std::fmod(seconds, cloud_period) / cloud_period) * XM_2PI, 1.0f, 1.0f,
                 static_cast<float>(frame_++ % 1024)};
     fc.viewport = {w, h, 1.f / w, 1.f / h};
+    fc.fade = {std::clamp(dim, 0.f, 1.f), srgb_to_linear(background_.r), srgb_to_linear(background_.g), srgb_to_linear(background_.b)};
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
     check(context_->Map(frame_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "map constants");
@@ -525,22 +594,7 @@ void Renderer::draw_scene(ID3D11RenderTargetView* target, UINT width, UINT heigh
     std::memcpy(mapped.pData, &qc, sizeof qc);
     context_->Unmap(halo_cb_.Get(), 0);
 
-    FinalConstants fin{{straight ? 1.f : 0.f, 0.f, 0.f, 0.f}};
-    check(context_->Map(final_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "map final");
-    std::memcpy(mapped.pData, &fin, sizeof fin);
-    context_->Unmap(final_cb_.Get(), 0);
-
-    // --- scene (linear, premultiplied, multisampled) ---
-    // The background: see-through, or the page's colour (in linear light, opaque).
-    const float clear[4] = {srgb_to_linear(background_.r) * background_.a, srgb_to_linear(background_.g) * background_.a,
-                            srgb_to_linear(background_.b) * background_.a, background_.a};
-    context_->ClearRenderTargetView(scene_rtv_.Get(), clear);
-    context_->ClearDepthStencilView(depth_dsv_.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
-    ID3D11RenderTargetView* rtv = scene_rtv_.Get();
-    context_->OMSetRenderTargets(1, &rtv, depth_dsv_.Get());
-    const D3D11_VIEWPORT vp{0.f, 0.f, w, h, 0.f, 1.f};
-    context_->RSSetViewports(1, &vp);
-
+    context_->ClearDepthStencilView(depth_dsv_.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);   // (each planet has its own camera)
     ID3D11Buffer* cbs[2] = {frame_cb_.Get(), halo_cb_.Get()};
     context_->VSSetConstantBuffers(0, 2, cbs);
     context_->PSSetConstantBuffers(0, 2, cbs);
@@ -593,31 +647,52 @@ void Renderer::draw_scene(ID3D11RenderTargetView* target, UINT width, UINT heigh
         context_->PSSetShader(ring_ps_.Get(), nullptr, 0);
         context_->DrawIndexed(ring_.index_count, 0, 0);
     }
+}
 
-    // --- resolve, then to the 8-bit target ---
-    ID3D11ShaderResourceView* none[6] = {};
-    context_->PSSetShaderResources(0, 6, none);
-    context_->OMSetRenderTargets(0, nullptr, nullptr);
-    if (samples_ > 1) {
-        context_->ResolveSubresource(resolved_.Get(), 0, scene_.Get(), 0, kSceneFormat);
-    } else {
-        context_->CopyResource(resolved_.Get(), scene_.Get());
-    }
-    context_->OMSetRenderTargets(1, &target, nullptr);
-    context_->OMSetBlendState(blend_opaque_.Get(), blend_factor, 0xFFFFFFFF);
-    context_->OMSetDepthStencilState(depth_off_.Get(), 0);
-    context_->RSSetState(raster_none_.Get());
-    context_->IASetInputLayout(nullptr);
-    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ID3D11Buffer* fcbs[2] = {frame_cb_.Get(), final_cb_.Get()};
-    context_->PSSetConstantBuffers(0, 2, fcbs);
-    ID3D11ShaderResourceView* scene_srv = resolved_srv_.Get();
-    context_->PSSetShaderResources(0, 1, &scene_srv);
-    context_->VSSetShader(final_vs_.Get(), nullptr, 0);
-    context_->PSSetShader(final_ps_.Get(), nullptr, 0);
-    context_->Draw(3, 0);
-    context_->PSSetShaderResources(0, 1, none);
-    context_->OMSetRenderTargets(0, nullptr, nullptr);
+// The Orbit view: the sky, the planets behind the hole, the hole and its disc, the planets in front.
+void Renderer::draw_orbit(UINT width, UINT height, double seconds) {
+    const float w = static_cast<float>(width), h = static_cast<float>(height);
+    const OrbitScene& o = orbit_;
+    OrbitConstants oc{};
+    oc.hole = {o.hole_x, o.hole_y, (std::max)(1.f, o.shadow), o.tilt};
+    // about 90 stars in a 1280 x 800 window (one in each cell of this size)
+    const float cell = std::sqrt(1280.f * 800.f / 90.f) * o.px_per_unit;
+    oc.clock = {o.clock, cell, 0.13f, software_ ? 90.f : 260.f};
+    oc.page = {srgb_to_linear(background_.r), srgb_to_linear(background_.g), srgb_to_linear(background_.b), o.px_per_unit};
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    check(context_->Map(orbit_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "map orbit");
+    std::memcpy(mapped.pData, &oc, sizeof oc);
+    context_->Unmap(orbit_cb_.Get(), 0);
+
+    const float blend_factor[4] = {0.f, 0.f, 0.f, 0.f};
+    auto overlay = [&](ID3D11VertexShader* vs, ID3D11PixelShader* ps, D3D11_PRIMITIVE_TOPOLOGY topo, UINT n) {
+        ID3D11Buffer* cbs[3] = {frame_cb_.Get(), halo_cb_.Get(), orbit_cb_.Get()};
+        context_->VSSetConstantBuffers(0, 3, cbs);
+        context_->PSSetConstantBuffers(0, 3, cbs);
+        context_->IASetInputLayout(nullptr);
+        context_->IASetPrimitiveTopology(topo);
+        context_->RSSetState(raster_none_.Get());
+        context_->OMSetDepthStencilState(depth_off_.Get(), 0);
+        context_->OMSetBlendState(blend_over_.Get(), blend_factor, 0xFFFFFFFF);
+        context_->VSSetShader(vs, nullptr, 0);
+        context_->PSSetShader(ps, nullptr, 0);
+        context_->Draw(n, 0);
+    };
+    overlay(sky_vs_.Get(), sky_ps_.Get(), D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, 3);
+    for (const auto& b : o.bodies)
+        if (!b.front)
+            if (const PlanetSpec* spec = find_planet(b.id)) draw_planet(*spec, b.x, b.y, b.r, width, height, seconds, b.dim);
+    // the hole: a square round it (its disc reaches about 5 shadows out)
+    const float reach = o.shadow * 5.4f;
+    const float cx = o.hole_x / w * 2.f - 1.f, cy = 1.f - o.hole_y / h * 2.f;
+    QuadConstants qc{{cx - reach / w * 2.f, cy - reach / h * 2.f, cx + reach / w * 2.f, cy + reach / h * 2.f}};
+    check(context_->Map(halo_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "map hole");
+    std::memcpy(mapped.pData, &qc, sizeof qc);
+    context_->Unmap(halo_cb_.Get(), 0);
+    overlay(hole_vs_.Get(), hole_ps_.Get(), D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, 4);
+    for (const auto& b : o.bodies)
+        if (b.front)
+            if (const PlanetSpec* spec = find_planet(b.id)) draw_planet(*spec, b.x, b.y, b.r, width, height, seconds, b.dim);
 }
 
 void Renderer::render(double seconds) {

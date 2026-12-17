@@ -475,6 +475,23 @@ public:
         ticked_.clear();
         current_ = untracked_ = unchecked_ = progs_ = Json::array();
     }
+    std::vector<std::pair<std::string, Json>> dash(bool failed) const override {
+        static const std::map<std::string, std::string> label = {
+            {"programs", "pkg:Programs"}, {"python", "pkg:Python"}, {"node", "pkg:Node.js"}, {"dotnet", "pkg:.NET"}, {"vc", "pkg:VC++"}};
+        std::vector<std::pair<std::string, Json>> out;
+        if (failed) {
+            for (const auto& [k, v] : label) out.push_back({v, Json{{"updates", 0}, {"items", 0}, {"err", true}}});
+            return out;
+        }
+        for (const Group& g : groups_) {   // (as the Python pages count: rows marked "update")
+            std::int64_t n = 0;
+            for (const auto& r : g.rows)
+                if (S(r, "status") == "update") ++n;
+            const std::int64_t items = static_cast<std::int64_t>(g.rows.size() + (g.key == "programs" ? current_.size() : 0));
+            out.push_back({label.at(g.key), Json{{"updates", n}, {"items", items}, {"err", !g.error.empty()}}});
+        }
+        return out;
+    }
     std::wstring scan_status() const override {
         const size_t n = count_updates();
         return n ? L"Found " + plural_w(static_cast<std::int64_t>(n), "update") + L"." : L"Everything Orbit can check is up to date.";
@@ -792,6 +809,14 @@ public:
     void clear() override {
         entries_ = Json::array();
         ticked_.clear();
+    }
+    std::vector<std::pair<std::string, Json>> dash(bool failed) const override {
+        std::int64_t on = 0, bad = 0;
+        for (auto& e : entries_) {
+            if (B(e, "enabled")) ++on;
+            if (S(e, "verify_kind") == "bad") ++bad;
+        }
+        return {{"startup", Json{{"apps", static_cast<std::int64_t>(entries_.size())}, {"enabled", on}, {"err", failed}, {"unverified", bad}}}};
     }
     std::wstring scan_status() const override {
         int on = 0;

@@ -11,7 +11,7 @@
 
     <!-- The whole window takes the section's colour (the Python app's SECTION_TINTS), fading
          between sections. -->
-    <Grid x:Name="Root">
+    <Grid x:Name="Root" KeyboardAcceleratorPlacementMode="Hidden">
         <Grid.BackgroundTransition>
             <BrushTransition Duration="0:0:0.35" />
         </Grid.BackgroundTransition>

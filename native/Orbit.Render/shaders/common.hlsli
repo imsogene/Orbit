@@ -21,6 +21,7 @@ cbuffer FrameConstants : register(b0)
     float4 RingTint;      // rgb; w: halo strength
     float4 Extra;         // x: cloud turn (radians), y: exposure, z: radius of the planet (=1), w: dither seed
     float4 Viewport;      // xy: target size in pixels, zw: 1/size
+    float4 Fade;          // x: how far the planet dims towards the page (0: not), yzw: the page colour (linear)
 };
 
 Texture2D AlbedoMap   : register(t0);   // sRGB colour map (equirectangular)

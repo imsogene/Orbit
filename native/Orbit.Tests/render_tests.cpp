@@ -10,6 +10,9 @@
 
 #include <cstdio>
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <vector>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -17,6 +20,7 @@
 #include <string>
 #include <utility>
 
+#include "orbit/render/orbit_view.h"
 #include "orbit/render/renderer.h"
 
 using Microsoft::WRL::ComPtr;
@@ -175,4 +179,51 @@ TEST(render_unknown_planet_is_refused) {
     }
     CHECK(threw);
     CHECK(r.planet().id == L"ocean");                    // unchanged
+}
+
+// The Orbit view: the hole's shadow is dark, its disc glows beside it, the planets in front are drawn
+// over everything, the stars are sprinkled round. Saved as orbit.png with ORBIT_RENDER_OUT.
+TEST(render_orbit_view) {
+    Com com;
+    orbit::render::Renderer r(maps_dir());
+    constexpr UINT W = 1280, H = 800;
+    r.set_background(6 / 255.f, 6 / 255.f, 9 / 255.f);
+    std::array<float, orbit::render::kOrbitBodies> health{};
+    health.fill(-1.f);
+    health[1] = 0.3f;   // (one neglected section: drifts out and dims)
+    const auto L = orbit::render::orbit_layout(static_cast<float>(W), static_cast<float>(H), 0.4f, health);
+    orbit::render::Renderer::OrbitScene sc;
+    sc.on = true;
+    sc.hole_x = L.hole_x;
+    sc.hole_y = L.hole_y;
+    sc.shadow = L.shadow;
+    sc.tilt = orbit::render::kOrbitTilt;
+    sc.clock = 2.f;
+    std::vector<int> order(orbit::render::kOrbitBodies);
+    for (int i = 0; i < orbit::render::kOrbitBodies; ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return L.bodies[a].depth < L.bodies[b].depth; });
+    for (int i : order) {
+        const auto& b = L.bodies[i];
+        sc.bodies.push_back({std::wstring(orbit::render::kOrbitPlanetIds[i]), b.x, b.y, b.r, orbit::render::orbit_dim(health[i]), b.depth >= 0});
+    }
+    r.set_orbit(sc);
+    const auto img = r.render_offscreen(W, H, 2.0);
+    const UINT hx = static_cast<UINT>(L.hole_x), hy = static_cast<UINT>(L.hole_y);
+    CHECK(at(img, W, hx, hy).a == 255);
+    CHECK(at(img, W, hx, hy).lum() < 40);                       // the shadow
+    // the disc: something bright along its line (tilted -20 degrees: up to the right), 2.5-4 shadows out
+    int brightest = 0;
+    for (float k = 2.0f; k <= 4.0f; k += 0.1f)
+        for (int side : {-1, 1}) {
+            const float dx = side * k * L.shadow * std::cos(orbit::render::kOrbitTilt), dy = side * k * L.shadow * std::sin(orbit::render::kOrbitTilt);
+            brightest = (std::max)(brightest, at(img, W, static_cast<UINT>(hx + dx), static_cast<UINT>(hy + dy)).lum());
+        }
+    CHECK(brightest > 250);
+    // a planet in front: its middle is drawn (solid, not the page colour)
+    const auto& front = L.bodies[order.back()];
+    CHECK(at(img, W, static_cast<UINT>(front.x), static_cast<UINT>(front.y)).lum() > 30);
+    if (const auto out = out_dir()) {
+        CHECK(save_png(*out / L"orbit.png", img, W, H));
+        std::printf("    orbit view: %.3f ms per frame at 1920 x 1200 (GPU)\n", r.measure_frame_ms(1920, 1200, 60));
+    }
 }

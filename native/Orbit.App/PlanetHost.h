@@ -3,6 +3,7 @@
 // the swap chain (one frame per screen refresh: 60, 120, 144 Hz...), so the UI thread only lays
 // out and handles input. Pauses while the window is minimised or hidden; with Windows animations
 // turned off it draws one still frame whenever something changes.
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -11,6 +12,7 @@
 #include <string>
 #include <thread>
 
+#include "orbit/render/orbit_view.h"
 #include "orbit/render/placement.h"
 
 namespace orbit::render {
@@ -33,6 +35,21 @@ public:
     // The page colour behind the planet (sRGB bytes); it fades over 350 ms, like the window's.
     void set_background(std::uint8_t r, std::uint8_t g, std::uint8_t b);
     bool software() const { return software_; }
+
+    // The Orbit view: the black hole and the sections' planets instead of one planet. Its
+    // animation (the orbits, the swirling disc, a planet pointed at pausing everything while its
+    // label grows in) runs on the render thread; orbit_frame() says where everything is now (in
+    // the panel's layout pixels) for the labels and the pointer.
+    void set_orbit(bool on);                                                        // UI thread
+    void set_orbit_hover(int body);                                                 // -1: none
+    void set_orbit_health(const std::array<float, orbit::render::kOrbitBodies>& h);  // < 0: not checked
+    struct OrbitFrame {
+        bool on = false;
+        orbit::render::OrbitLayout layout;
+        float zoom = 0;      // how far the pointed-at planet's label has grown (0..1, eased)
+        int focus = -1;      // the planet it grows for
+    };
+    OrbitFrame orbit_frame() const;
     std::wstring error() const;                             // why drawing stopped, if it did
 
 private:
@@ -54,6 +71,10 @@ private:
     float bg_[3] = {0.f, 0.f, 0.f};                         // the colour being faded to (0..1)
     bool has_bg_ = false;
     std::wstring error_;
+    bool orbit_on_ = false;
+    int orbit_hover_ = -1;
+    std::array<float, orbit::render::kOrbitBodies> orbit_health_{-1, -1, -1, -1, -1, -1};
+    OrbitFrame orbit_frame_;
 
     winrt::event_token size_token_{}, scale_token_{};
     std::jthread thread_;

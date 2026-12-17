@@ -40,7 +40,7 @@ float4 HaloPS(VSOut input) : SV_Target
     // Brighter on the lit side.
     float3 dir = normalize(closest - c);
     float lit = 0.35 + 0.65 * saturate(dot(dir, LightDir.xyz) * 0.5 + 0.5);
-    float a = saturate(RingTint.w * g * lit);
+    float a = saturate(RingTint.w * g * lit) * (1.0 - Fade.x);
     float3 col = Halo.rgb * a * Extra.y;
     return float4(col, a);
 }

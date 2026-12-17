@@ -45,7 +45,9 @@ float RingShadow(float3 p)
     return shadow;
 }
 
-float4 PlanetPS(VSOut input) : SV_Target
+float4 PlanetLit(VSOut input, float3 objN, float2 uv, float3 N, float3 V, float3 L, float surface, float3 albedo);
+
+float4 PlanetShade(VSOut input)
 {
     float3 objN = normalize(input.obj);
     float2 uv = SphereUV(objN);
@@ -65,6 +67,14 @@ float4 PlanetPS(VSOut input) : SV_Target
         float3 c = albedo * 1.38 * 1.15 * limb;
         return float4(c * Extra.y, 1.0);
     }
+    else
+    {
+        return PlanetLit(input, objN, uv, N, V, L, surface, albedo);
+    }
+}
+
+float4 PlanetLit(VSOut input, float3 objN, float2 uv, float3 N, float3 V, float3 L, float surface, float3 albedo)
+{
 
     // Earth's relief: the normal map tips the normal (OpenGL-style map: green points north).
     float3 shadeN = N;
@@ -115,4 +125,11 @@ float4 PlanetPS(VSOut input) : SV_Target
     float3 add = Air.rgb * rim * airK * (0.08 + 0.9 * lam) * 0.36;
     color = color + add * (1.0 - saturate(k));
     return float4(color * Extra.y, 1.0);
+}
+
+// The Orbit view dims a neglected section's planet towards the page.
+float4 PlanetPS(VSOut input) : SV_Target
+{
+    float4 c = PlanetShade(input);
+    return float4(lerp(c.rgb, Fade.yzw, Fade.x), c.a);
 }

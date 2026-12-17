@@ -95,7 +95,7 @@ inline constexpr std::array<PageInfo, 17> kPages{{
     {L"Health", L"Insights", L"Health", L"callisto", L"How healthy is my hardware?", L"Check health",
      L"Your drives' wear and temperature, and your battery's capacity.",
      L"The oldest face, worn but whole;\nread every scar and know its toll."},
-    {L"Status", L"Status", L"Status", L"sun", L"", L"",
+    {L"Status", L"Status", L"Status", L"sun", L"", L"View",
      L"Your PC live: processor, memory, drives, network and programs.",
      L"One steady light that never sleeps;\nit shows the pulse your PC keeps."},
 }};

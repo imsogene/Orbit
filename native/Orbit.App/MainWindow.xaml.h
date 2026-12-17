@@ -15,6 +15,8 @@
 
 #include "AppMessageWindow.h"
 #include "PlanetHost.h"
+#include "StatusPage.h"
+#include "OrbitView.h"
 #include "ToolPages.h"
 #include "orbit/insights.h"
 #include "orbit/json.h"
@@ -140,6 +142,25 @@ namespace winrt::Orbit::implementation
                                                // Analyze, Registry, Maintenance, Shutdown, Crashes, Boot, Privacy, Health
         std::unique_ptr<::orbit::insights::PrivacyWatch> m_privacyWatch;   // the live privacy alert, while on
         void SetPrivacyAlert(bool on);
+        void RecordResults(::orbit::app::ToolModel const& model, bool failed);
+        std::unique_ptr<::orbit::app::StatusPage> m_status;   // the Status page (its sampler runs all the time)
+        bool OnStatusPage() const;      // the Status page's cards are open (after View)
+        bool m_statusOpen = false;      // View was pressed (back to the sun page when Status is left)
+        // The Orbit view (the landing page): the black hole and the sections' planets
+        static constexpr int kOrbitSection = -2;
+        std::unique_ptr<::orbit::app::OrbitView> m_orbit;
+        winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer m_healthTimer{ nullptr };
+        bool m_healthBusy = false;
+        void BuildOrbit();
+        void ShowOrbit();
+        void HideOrbit();
+        void RefreshHealth();
+        void QuietCrashCheck();
+        void BuildAlertSettings();
+        std::function<void()> m_refreshAlerts;   // the alert rows show the saved settings
+        void BuildStatus();
+        winrt::fire_and_forget Confirm(std::wstring title, std::wstring body, std::wstring yes, std::function<void()> onYes);
+        double m_healthAt = 0;                 // when the Orbit view's section health was last read
         std::map<std::int64_t, winrt::Microsoft::UI::Xaml::Media::ImageSource> m_iconCache;   // the list's icons
         size_t m_iconPage = SIZE_MAX;
         size_t m_busyPage = SIZE_MAX;          // the page whose scan or action is running

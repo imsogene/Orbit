@@ -118,6 +118,9 @@ public:
         return L"Look for what can go. Scanning only reads; nothing changes until you choose";
     }
     virtual std::shared_ptr<Icons> icons() const { return nullptr; }
+    // What a finished scan leaves for the health score and the Orbit view (the Python app's
+    // dash_record): [(key, {updates, items, err, ...})]; failed: the scan itself failed.
+    virtual std::vector<std::pair<std::string, Json>> dash(bool /*failed*/) const { return {}; }
 
 protected:
     std::wstring filter_;   // lower-case words typed in the results' search box

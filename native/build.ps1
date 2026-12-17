@@ -43,6 +43,17 @@ if (-not $msbuild) { throw 'MSBuild not found. Install Visual Studio 2026 with t
 if ([Environment]::ProcessorCount -eq 32) {
     try { [System.Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity = [IntPtr][long]4294967247 } catch {}
 }
+# The XAML compiler's generated code (which creates the windows) isn't always rebuilt when a
+# window's class header changes; a stale copy allocates the old, smaller object and the program
+# corrupts its heap. So when any *.xaml.h is newer than the last Orbit.exe, the app's objects go.
+$exeBuilt = "bin\x64\$Config\Orbit.App\Orbit.exe"
+if (Test-Path $exeBuilt) {
+    $builtAt = (Get-Item $exeBuilt).LastWriteTimeUtc
+    if ((Get-ChildItem 'Orbit.App\*.xaml.h' | Where-Object { $_.LastWriteTimeUtc -gt $builtAt }).Count -gt 0) {
+        Write-Host 'A window header changed: rebuilding the app project from clean.'
+        Remove-Item -Recurse -Force "obj\x64\$Config\Orbit.App" -ErrorAction SilentlyContinue
+    }
+}
 & $msbuild Orbit.sln "-p:Configuration=$Config" -p:Platform=x64 -m -nologo -v:minimal
 if ($LASTEXITCODE -ne 0) { throw "Build failed (MSBuild exit code $LASTEXITCODE)" }
 

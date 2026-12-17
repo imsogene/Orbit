@@ -110,6 +110,10 @@ public:
         open_.clear();
     }
     std::wstring scan_status() const override { return W(S(r_["summary"], "verdict")) + L"."; }
+    std::vector<std::pair<std::string, Json>> dash(bool failed) const override {
+        if (failed || !r_.contains("summary")) return {};
+        return {{"crashes", Json{{"score", r_["summary"].value("score", 100)}, {"verdict", S(r_["summary"], "verdict")}, {"err", false}}}};
+    }
 
     std::vector<ToolRow> rows() const override {
         std::vector<ToolRow> out;

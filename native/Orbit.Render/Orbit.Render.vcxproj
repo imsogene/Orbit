@@ -49,6 +49,7 @@
     <ClInclude Include="include\orbit\render\placement.h" />
     <ClInclude Include="include\orbit\render\planets.h" />
     <ClInclude Include="include\orbit\render\renderer.h" />
+    <ClInclude Include="include\orbit\render\orbit_view.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\planets.cpp" />
@@ -60,6 +61,9 @@
     <None Include="shaders\ring.hlsl" />
     <None Include="shaders\halo.hlsl" />
     <None Include="shaders\final.hlsl" />
+    <None Include="shaders\orbit.hlsli" />
+    <None Include="shaders\sky.hlsl" />
+    <None Include="shaders\hole.hlsl" />
   </ItemGroup>
   <ItemGroup>
     <FxCompile Include="shaders\planet_vs.hlsl"><ShaderType>Vertex</ShaderType><EntryPointName>PlanetVS</EntryPointName></FxCompile>
@@ -70,6 +74,10 @@
     <FxCompile Include="shaders\halo_ps.hlsl"><ShaderType>Pixel</ShaderType><EntryPointName>HaloPS</EntryPointName></FxCompile>
     <FxCompile Include="shaders\final_vs.hlsl"><ShaderType>Vertex</ShaderType><EntryPointName>FinalVS</EntryPointName></FxCompile>
     <FxCompile Include="shaders\final_ps.hlsl"><ShaderType>Pixel</ShaderType><EntryPointName>FinalPS</EntryPointName></FxCompile>
+    <FxCompile Include="shaders\sky_vs.hlsl"><ShaderType>Vertex</ShaderType><EntryPointName>SkyVS</EntryPointName></FxCompile>
+    <FxCompile Include="shaders\sky_ps.hlsl"><ShaderType>Pixel</ShaderType><EntryPointName>SkyPS</EntryPointName></FxCompile>
+    <FxCompile Include="shaders\hole_vs.hlsl"><ShaderType>Vertex</ShaderType><EntryPointName>HoleVS</EntryPointName></FxCompile>
+    <FxCompile Include="shaders\hole_ps.hlsl"><ShaderType>Pixel</ShaderType><EntryPointName>HolePS</EntryPointName></FxCompile>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

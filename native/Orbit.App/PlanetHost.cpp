@@ -103,6 +103,30 @@ void PlanetHost::set_background(std::uint8_t r, std::uint8_t g, std::uint8_t b) 
     changed_ = true;
 }
 
+void PlanetHost::set_orbit(bool on) {
+    std::lock_guard lock(mutex_);
+    orbit_on_ = on;
+    if (!on) orbit_hover_ = -1;
+    changed_ = true;
+}
+
+void PlanetHost::set_orbit_hover(int body) {
+    std::lock_guard lock(mutex_);
+    if (orbit_hover_ != body) changed_ = true;
+    orbit_hover_ = body;
+}
+
+void PlanetHost::set_orbit_health(const std::array<float, orbit::render::kOrbitBodies>& h) {
+    std::lock_guard lock(mutex_);
+    if (orbit_health_ != h) changed_ = true;
+    orbit_health_ = h;
+}
+
+PlanetHost::OrbitFrame PlanetHost::orbit_frame() const {
+    std::lock_guard lock(mutex_);
+    return orbit_frame_;
+}
+
 std::wstring PlanetHost::error() const {
     std::lock_guard lock(mutex_);
     return error_;
@@ -124,6 +148,11 @@ void PlanetHost::loop(std::stop_token stop) {
     bool shown_has_bg = false;
     auto last_frame = clock::now();
     auto checked_animations = clock::now();
+    // the Orbit view's animation (BlackHoleWelcome._tick)
+    float orbit_angle = 0.4f, orbit_clock = 0.f, orbit_go = 1.f, zoom = 0.f, zoom_v = 0.f;
+    int focus = -1;
+    bool orbit_was_on = false, drew_settled = false;
+    auto orbit_last = clock::now();
 
     try {
         while (!stop.stop_requested()) {
@@ -136,10 +165,15 @@ void PlanetHost::loop(std::stop_token stop) {
             float sx, sy;
             std::wstring planet;
             orbit::render::Placement placement;
-            bool visible, changed, has_bg;
+            bool visible, changed, has_bg, orbit_on;
+            int hover;
+            std::array<float, orbit::render::kOrbitBodies> health;
             float bg[3];
             {
                 std::lock_guard lock(mutex_);
+                orbit_on = orbit_on_;
+                hover = orbit_hover_;
+                health = orbit_health_;
                 w = width_;
                 h = height_;
                 sx = scale_x_;
@@ -192,6 +226,65 @@ void PlanetHost::loop(std::stop_token stop) {
                 renderer_->set_background(shown_bg[0], shown_bg[1], shown_bg[2]);
             }
             last_frame = now;
+            // The Orbit view: move everything on, and tell the renderer where it all is.
+            bool orbit_idle = false;
+            if (orbit_on) {
+                const float dt = orbit_was_on ? static_cast<float>((std::min)(0.06, std::chrono::duration<double>(now - orbit_last).count())) : 0.f;
+                orbit_last = now;
+                const bool paused = hover >= 0;
+                orbit_go += ((paused ? 0.f : 1.f) - orbit_go) * (std::min)(1.f, dt * 6.f);
+                if (orbit_go < 0.005f && paused) orbit_go = 0.f;
+                if (!still) {   // (all turn together: the gaps never change)
+                    orbit_angle += dt * orbit_go * orbit::render::kOrbitSpeed;
+                    orbit_clock += dt * orbit_go;
+                }
+                if (paused) focus = hover;
+                const float target = paused ? 1.f : 0.f;
+                if (!still) {   // a soft spring, no overshoot
+                    zoom_v += ((target - zoom) * 40.f - zoom_v * 12.f) * dt;
+                    zoom = std::clamp(zoom + zoom_v * dt, 0.f, 1.f);
+                    if (paused && std::abs(1.f - zoom) < 0.002f && std::abs(zoom_v) < 0.01f) zoom = 1.f, zoom_v = 0.f;
+                } else {
+                    zoom = target;
+                }
+                const bool settled = paused && zoom == 1.f && orbit_go == 0.f;
+                orbit_idle = settled && drew_settled && !changed;   // (at rest: no frames until the pointer moves)
+                drew_settled = settled;
+                const float lw = static_cast<float>(w) / sx, lh = static_cast<float>(h) / sy;   // layout pixels
+                const auto L = orbit::render::orbit_layout(lw, lh, orbit_angle, health);
+                orbit::render::Renderer::OrbitScene sc;
+                sc.on = true;
+                sc.hole_x = L.hole_x * sx;
+                sc.hole_y = L.hole_y * sy;
+                sc.shadow = L.shadow * sy;
+                sc.tilt = orbit::render::kOrbitTilt;
+                sc.clock = orbit_clock;
+                sc.px_per_unit = sx;
+                int order[orbit::render::kOrbitBodies];
+                for (int i = 0; i < orbit::render::kOrbitBodies; ++i) order[i] = i;
+                std::sort(order, order + orbit::render::kOrbitBodies, [&](int a, int b) { return L.bodies[a].depth < L.bodies[b].depth; });
+                for (int i : order) {
+                    const auto& b = L.bodies[i];
+                    sc.bodies.push_back({std::wstring(orbit::render::kOrbitPlanetIds[i]), b.x * sx, b.y * sy, b.r * sy,
+                                         orbit::render::orbit_dim(health[i]), b.depth >= 0});
+                }
+                renderer_->set_orbit(std::move(sc));
+                std::lock_guard lock(mutex_);
+                orbit_frame_.on = true;
+                orbit_frame_.layout = L;
+                orbit_frame_.zoom = zoom;
+                orbit_frame_.focus = focus;
+            } else if (orbit_was_on) {
+                renderer_->set_orbit({});
+                std::lock_guard lock(mutex_);
+                orbit_frame_.on = false;
+                changed = true;
+            }
+            orbit_was_on = orbit_on;
+            if (orbit_idle) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                continue;
+            }
             if (still && !changed && !fading) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(30));
                 continue;
@@ -211,7 +304,8 @@ void PlanetHost::loop(std::stop_token stop) {
                 shown_planet = planet;
             }
             renderer_->set_placement(placement);
-            const double seconds = still ? 0.0 : std::chrono::duration<double>(now - start).count() - paused_for;
+            const double seconds = orbit_on ? (still ? 0.0 : static_cast<double>(orbit_clock))
+                                            : still ? 0.0 : std::chrono::duration<double>(now - start).count() - paused_for;
             renderer_->render(seconds);
             waited = false;
         }

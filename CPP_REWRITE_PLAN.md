@@ -78,7 +78,7 @@ native/
 | 6 ✅ | Drivers | scan, Intel/NVIDIA/AMD, Windows Update drivers, backup, roll back, restore points |
 | 7 ✅ | Optimize | Analyze, Registry, Maintenance, Shutdown Scheduler |
 | 8 ✅ | Insights | Crashes, Boot, Privacy, Health |
-| 9 | Status and the rest | Monitor (live graphs, temperatures), dashboard, health score, alerts, Orbit view, Welcome |
+| 9 ✅ | Status and the rest | Monitor (live graphs, temperatures), dashboard, health score, alerts, Orbit view, Welcome |
 | 10 | Background and release | `--autopilot`, `--scheduled-check`, self-update from GitHub, `release.ps1`; switch over |
 
 ## How mistakes are caught
@@ -229,6 +229,27 @@ native/
 - **Checks:** 64 tests pass; all four pages were checked on this PC in both themes.
 - **Not yet run for real:** the dump reader, boot timings and drive wear (they need administrator
   rights).
+
+## Phase 9 results (16 Dec 2026)
+
+- The engines were improved before the pages were built (see `native/STATUS_ENGINE_PLAN.md`).
+  Extras chosen: graphics card temperature and fan, the 24-hour history, more program columns, and
+  gravitational lensing.
+- **No PowerShell, `powercfg` or `nvidia-smi`:** the system summary takes 9 ms (Python: seconds).
+- **Parity:** the system summary and power plans are identical on this PC. 1,200 made-up cases of
+  the health score, the live score, the section health, the saved results and the alerts are all
+  identical to Python.
+- **Status:** eight cards with the sun in the Health card, the alerts, a Minute / Hour / Day history,
+  and the program table with disk and GPU columns.
+- **Orbit view:** the landing page, in 3D. The hole's disc and shadow are found by following light
+  back through its pull, the stars are bent round it, and the six planets go round in front and
+  behind.
+- **Settings > Alerts** is back.
+- **Checks:** 73 tests pass; this PC checked read-only in both themes.
+- **Fixed:** a heap corruption from stale XAML-generated code (`build.ps1` now rebuilds when a window
+  header changes).
+- **Not done:** AMD temperatures (no AMD card here to check them on). The Dashboard isn't part of
+  design three; its health score feeds the scheduled check in Phase 10.
 
 ## Known trade-offs
 

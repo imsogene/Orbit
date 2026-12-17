@@ -23,6 +23,8 @@
 #include <thread>
 #include <cwctype>
 #include <filesystem>
+#include <format>
+#include <tuple>
 #include <sstream>
 #include <string>
 
@@ -35,6 +37,9 @@
 #include "orbit/undo.h"
 #include "orbit/render/planets.h"
 #include "orbit/settings.h"
+#include "orbit/status.h"
+#include "orbit/cleaner.h"
+#include "orbit/insights.h"
 #include "resource.h"
 
 using namespace winrt;
@@ -117,6 +122,9 @@ namespace winrt::Orbit::implementation
         });
         Closed([this](auto&&, auto&&)
         {
+            if (m_healthTimer) m_healthTimer.Stop();
+            if (m_orbit) m_orbit->set_active(false);
+            m_status.reset();
             m_planets.reset();
             m_messages.reset();
             if (m_awake) ::SetThreadExecutionState(ES_CONTINUOUS);
@@ -144,6 +152,10 @@ namespace winrt::Orbit::implementation
         });
         m_dispatcher = winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
         BuildTools();
+        BuildStatus();
+        BuildOrbit();
+        BuildAlertSettings();
+        QuietCrashCheck();
         BuildNavigation();
         BuildAbout();
         // The planet panel is ready once the page has laid out (it needs its size for the swap chain).
@@ -172,6 +184,16 @@ namespace winrt::Orbit::implementation
     void MainWindow::BuildNavigation()
     {
         m_updating = true;
+        {
+            Controls::NavigationViewItem orbit;
+            orbit.Content(box_value(L"Orbit"));
+            orbit.Tag(box_value(static_cast<int32_t>(kOrbitSection)));
+            Controls::FontIcon icon;
+            icon.Glyph(L"\xE909");   // (a globe with its orbit)
+            orbit.Icon(icon);
+            Controls::ToolTipService::SetToolTip(orbit, box_value(L"Your PC's orbit: every area at a glance"));
+            Nav().MenuItems().Append(orbit);
+        }
         for (size_t i = 0; i < kSections.size(); ++i)
         {
             Controls::NavigationViewItem item;
@@ -188,7 +210,7 @@ namespace winrt::Orbit::implementation
             Controls::ToolTipService::SetToolTip(settings, box_value(L"Appearance, the notification area and About"));
         }
         m_updating = false;
-        Nav().SelectedItem(Nav().MenuItems().GetAt(0));   // (shows Clean)
+        Nav().SelectedItem(Nav().MenuItems().GetAt(0));   // (shows the Orbit view)
     }
 
     void MainWindow::BuildAbout()
@@ -256,6 +278,11 @@ namespace winrt::Orbit::implementation
         }
         StatusLabel().Text(m_planets->software() ? L"Software rendering (no usable graphics card)" : L"");
         m_planets->set_planet(std::wstring(kPages[m_page].planet));
+        if (m_orbit)
+        {
+            m_orbit->set_planets(m_planets.get());
+            m_planets->set_orbit(m_section == kOrbitSection);
+        }
         ApplyTint();
         UpdatePlacement();
         UpdatePlanetVisibility();
@@ -275,7 +302,9 @@ namespace winrt::Orbit::implementation
         }
         if (auto item = e.SelectedItem().try_as<Controls::NavigationViewItem>())
         {
-            ShowSection(unbox_value<int32_t>(item.Tag()));
+            const int tag = unbox_value<int32_t>(item.Tag());
+            if (tag == kOrbitSection) ShowOrbit();
+            else ShowSection(tag);
         }
     }
 
@@ -286,6 +315,7 @@ namespace winrt::Orbit::implementation
             ShowSettings();
             return;
         }
+        HideOrbit();
         m_section = section;
         SettingsView().Visibility(Visibility::Collapsed);
         SectionView().Visibility(Visibility::Visible);
@@ -312,7 +342,7 @@ namespace winrt::Orbit::implementation
         SubTabs().Visibility(SubTabs().Items().Size() > 1 ? Visibility::Visible : Visibility::Collapsed);
         m_updating = false;
         // (keep the sidebar in step when this was called from search)
-        if (auto item = Nav().MenuItems().GetAt(static_cast<uint32_t>(section)); Nav().SelectedItem() != item)
+        if (auto item = Nav().MenuItems().GetAt(static_cast<uint32_t>(section) + 1); Nav().SelectedItem() != item)   // (+1: Orbit is first)
         {
             m_updating = true;
             Nav().SelectedItem(item);
@@ -332,6 +362,7 @@ namespace winrt::Orbit::implementation
     {
         if (page >= kPages.size()) return;
         const auto& p = kPages[page];
+        m_statusOpen = false;   // (Status opens on its sun page; View shows the cards)
         const bool planetChanged = p.planet != kPages[m_page].planet || SectionView().Visibility() != Visibility::Visible;
         m_page = page;
         m_lastPage[static_cast<size_t>(m_section)] = page;
@@ -369,6 +400,7 @@ namespace winrt::Orbit::implementation
 
     void MainWindow::ShowSettings()
     {
+        HideOrbit();
         m_section = -1;
         SectionView().Visibility(Visibility::Collapsed);
         SettingsView().Visibility(Visibility::Visible);
@@ -384,6 +416,7 @@ namespace winrt::Orbit::implementation
         AppearanceBox().SelectedIndex(a == "dark" ? 1 : a == "light" ? 2 : 0);
         TraySwitch().IsOn(m_messages && m_messages->tray_shown());
         AwakeSwitch().IsOn(m_awake);
+        if (m_refreshAlerts) m_refreshAlerts();
         m_updating = false;
         ApplyTheme();
         UpdatePlanetVisibility();
@@ -446,9 +479,273 @@ namespace winrt::Orbit::implementation
         SetAppearance(i == 1 ? L"dark" : i == 2 ? L"light" : L"system");
     }
 
+    bool MainWindow::OnStatusPage() const
+    {
+        return m_status && m_statusOpen && m_section >= 0 && m_page < kPages.size() && kPages[m_page].key == L"Status";
+    }
+
+    void MainWindow::BuildStatus()
+    {
+        ::orbit::app::StatusPage::Host host;
+        host.status = [this](std::wstring const& text) { SetStatus(text); };
+        host.confirm = [this](std::wstring const& title, std::wstring const& body, std::wstring const& yes, std::function<void()> onYes)
+        {
+            Confirm(title, body, yes, std::move(onYes));
+        };
+        host.notify = [this](std::wstring const& title, std::wstring const& text)
+        {
+            if (m_messages) m_messages->notify(title, text);
+        };
+        host.moved = [this]
+        {
+            if (!OnStatusPage()) return;
+            UpdatePlacement();
+            UpdatePlanetVisibility();
+        };
+        m_status = std::make_unique<::orbit::app::StatusPage>(std::move(host), m_settings);
+        auto root = m_status->root();
+        Controls::Grid::SetRow(root, 1);
+        root.Visibility(Visibility::Collapsed);
+        SectionView().Children().Append(root);
+    }
+
+    // ---- the Orbit view ---------------------------------------------------------------------
+
+    void MainWindow::BuildOrbit()
+    {
+        m_orbit = std::make_unique<::orbit::app::OrbitView>([this](int section) { ShowSection(section); });
+        auto root = m_orbit->root();
+        root.Visibility(Visibility::Collapsed);
+        ContentRoot().Children().InsertAt(1, root);   // (over the planet panel, under the pages)
+        m_healthTimer = m_dispatcher.CreateTimer();
+        m_healthTimer.Interval(std::chrono::seconds(5));
+        m_healthTimer.Tick([this](auto&&, auto&&) { RefreshHealth(); });
+    }
+
+    void MainWindow::ShowOrbit()
+    {
+        m_section = kOrbitSection;
+        SectionView().Visibility(Visibility::Collapsed);
+        SettingsView().Visibility(Visibility::Collapsed);
+        if (Nav().SelectedItem() != Nav().MenuItems().GetAt(0))
+        {
+            m_updating = true;
+            Nav().SelectedItem(Nav().MenuItems().GetAt(0));
+            m_updating = false;
+        }
+        if (m_orbit)
+        {
+            m_orbit->root().Visibility(Visibility::Visible);
+            m_orbit->set_active(true);
+        }
+        if (m_planets) m_planets->set_orbit(true);
+        ApplyTheme();
+        UpdatePlanetVisibility();
+        if (PlanetPanel().Opacity() == 0.0) FadeInPlanet();
+        RefreshHealth();
+        if (m_healthTimer) m_healthTimer.Start();
+    }
+
+    void MainWindow::HideOrbit()
+    {
+        if (m_section != kOrbitSection) return;
+        if (m_healthTimer) m_healthTimer.Stop();
+        if (m_orbit)
+        {
+            m_orbit->set_active(false);
+            m_orbit->root().Visibility(Visibility::Collapsed);
+        }
+        if (m_planets) m_planets->set_orbit(false);
+    }
+
+    // Each section's health for the planets (App.section_health): from the checks' saved results
+    // and the drives' free space (read off the UI thread: a sleeping disk can take a while), at
+    // most once a minute, or at once after a check finished.
+    void MainWindow::RefreshHealth()
+    {
+        const double now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+        if (m_healthBusy || !m_orbit || now - m_healthAt < 60) return;
+        m_healthBusy = true;
+        ::orbit::Json res = m_settings.contains("dash") && m_settings["dash"].is_object() && m_settings["dash"].contains("res")
+                                ? m_settings["dash"]["res"] : ::orbit::Json::object();
+        auto lifetime = get_strong();
+        std::thread([this, lifetime, res, now] {
+            ::orbit::Json h;
+            try
+            {
+                const std::string sys = ::orbit::fs::utf8(::orbit::fs::env_or(L"SystemDrive", L"C:"));
+                h = ::orbit::status::section_health(res, ::orbit::cleaner::list_drives(), sys, now);
+            }
+            catch (...)
+            {
+                h = ::orbit::Json::object();
+            }
+            m_dispatcher.TryEnqueue([this, lifetime, h, now]
+            {
+                m_healthBusy = false;
+                m_healthAt = now;
+                std::array<float, ::orbit::render::kOrbitBodies> hv;
+                std::array<std::wstring, ::orbit::render::kOrbitBodies> lines;
+                for (size_t i = 0; i < kSections.size() && i < hv.size(); ++i)
+                {
+                    const std::string key = ::orbit::fs::utf8(std::wstring(kSections[i].name));
+                    const bool has = h.contains(key) && h[key].is_object();
+                    hv[i] = has ? static_cast<float>(h[key].value("h", 0.0)) : -1.f;
+                    lines[i] = has ? ::orbit::fs::wide(h[key].value("line", std::string())) : L"";
+                }
+                if (m_orbit) m_orbit->set_health(hv, lines);
+            });
+        }).detach();
+    }
+
+    // Once a day, in the background: the crash records, for the Insights planet's health
+    // (App._quiet_crash_check). Only reads Windows' event logs.
+    void MainWindow::QuietCrashCheck()
+    {
+        const double now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+        double at = 0;
+        if (m_settings.contains("dash") && m_settings["dash"].is_object() && m_settings["dash"].contains("res"))
+        {
+            const auto& res = m_settings["dash"]["res"];
+            if (res.is_object() && res.contains("crashes") && res["crashes"].is_object())
+                at = res["crashes"].value("at", 0.0);
+        }
+        if (now - at < 86400) return;
+        auto lifetime = get_strong();
+        std::thread([this, lifetime] {
+            ::orbit::Json s;
+            try
+            {
+                const auto r = ::orbit::insights::scan_crashes(30);
+                if (!r.contains("summary")) return;
+                s = r["summary"];
+            }
+            catch (...)
+            {
+                return;
+            }
+            m_dispatcher.TryEnqueue([this, lifetime, s]
+            {
+                const double t = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+                ::orbit::status::dash_record(m_settings, "crashes",
+                                             ::orbit::Json{{"score", s.value("score", 100)}, {"verdict", s.value("verdict", std::string())}, {"err", false}}, t);
+                m_healthAt = 0;
+                SaveSettings();
+            });
+        }).detach();
+    }
+
+    // The PC alerts (the Python app's Settings > Alerts): on or off, Windows notices, and when to warn.
+    void MainWindow::BuildAlertSettings()
+    {
+        auto panel = SettingsView().Content().try_as<Controls::StackPanel>();
+        if (!panel) return;
+        constexpr wchar_t ns[] = L"xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'";
+        auto row = [&](std::wstring const& title, std::wstring const& sub, FrameworkElement const& control)
+        {
+            auto card = Markup::XamlReader::Load(hstring(std::format(LR"(<Border {} Style='{{StaticResource SettingsCard}}'>
+  <Grid ColumnSpacing='16'>
+    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>
+    <StackPanel VerticalAlignment='Center'>
+      <TextBlock Text='{}' Style='{{StaticResource BodyStrongTextBlockStyle}}'/>
+      <TextBlock Text='{}' Foreground='{{ThemeResource TextFillColorSecondaryBrush}}' Style='{{StaticResource CaptionTextBlockStyle}}'/>
+    </StackPanel>
+  </Grid>
+</Border>)", ns, title, sub))).as<Controls::Border>();
+            Controls::Grid::SetColumn(control, 1);
+            control.VerticalAlignment(VerticalAlignment::Center);
+            card.Child().as<Controls::Grid>().Children().Append(control);
+            return card;
+        };
+        auto alerts = [this]() -> ::orbit::Json& {
+            if (!m_settings.contains("alerts") || !m_settings["alerts"].is_object()) m_settings["alerts"] = ::orbit::Json::object();
+            return m_settings["alerts"];
+        };
+        std::vector<FrameworkElement> rows;
+        std::vector<std::function<void()>> refresh;
+        for (auto [key, title, sub] : {std::tuple{"on", L"PC alerts", L"Watches the processor, memory, heat and drives in the background"},
+                                       std::tuple{"popup", L"Windows notifications", L"Tells you about an alert even when Orbit is hidden (at most hourly)"}})
+        {
+            Controls::ToggleSwitch sw;
+            sw.OnContent(box_value(L""));
+            sw.OffContent(box_value(L""));
+            sw.MinWidth(0);
+            const std::string k = key;
+            sw.Toggled([this, k, sw, alerts](auto&&, auto&&)
+            {
+                if (m_updating) return;
+                alerts()[k] = sw.IsOn();
+                SaveSettings();
+            });
+            refresh.push_back([this, k, sw] { sw.IsOn(::orbit::status::alert_config(m_settings).value(k, true)); });
+            rows.push_back(row(title, sub, sw));
+        }
+        struct Pick { const char* key; const wchar_t* title; const wchar_t* sub; std::array<int, 4> opts; const wchar_t* unit; };
+        for (const Pick& p : {Pick{"cpu", L"Processor busy", L"Warns when it stays above this for 5 minutes", {70, 80, 90, 95}, L"%"},
+                              Pick{"mem", L"Memory full", L"Warns when memory use stays above this for 5 minutes", {70, 80, 90, 95}, L"%"},
+                              Pick{"cpu_temp", L"Processor temperature", L"Warns when the processor gets hotter than this", {80, 85, 90, 95}, L" °C"},
+                              Pick{"gpu_temp", L"Graphics card temperature", L"Warns when the graphics card gets hotter than this", {80, 83, 87, 90}, L" °C"}})
+        {
+            Controls::ComboBox box;
+            box.MinWidth(120);
+            const std::string k = p.key;
+            const std::wstring unit = p.unit;
+            const std::array<int, 4> opts = p.opts;
+            refresh.push_back([this, k, unit, opts, box]
+            {
+                const int now = ::orbit::status::alert_config(m_settings).value(k, 90);
+                box.Items().Clear();
+                std::vector<int> values(opts.begin(), opts.end());
+                if (std::find(values.begin(), values.end(), now) == values.end()) values.push_back(now), std::sort(values.begin(), values.end());
+                for (int v : values) box.Items().Append(box_value(hstring(std::to_wstring(v) + unit)));
+                box.Tag(box_value(hstring(std::wstring(k.begin(), k.end()))));
+                box.SelectedIndex(static_cast<int32_t>(std::find(values.begin(), values.end(), now) - values.begin()));
+            });
+            box.SelectionChanged([this, k, box, alerts](auto&&, auto&&)
+            {
+                if (m_updating || box.SelectedIndex() < 0) return;
+                const std::wstring text(unbox_value<hstring>(box.SelectedItem()));
+                alerts()[k] = std::stoi(text);
+                SaveSettings();
+            });
+            rows.push_back(row(p.title, p.sub, box));
+        }
+        auto head = Markup::XamlReader::Load(hstring(std::format(
+                        L"<TextBlock {} Text='Alerts' Style='{{StaticResource BodyStrongTextBlockStyle}}' Margin='2,14,0,2'/>", ns)))
+                        .as<FrameworkElement>();
+        // after Keep screen on, before About
+        uint32_t at = 4;
+        panel.Children().InsertAt(at++, head);
+        for (auto& r : rows) panel.Children().InsertAt(at++, r);
+        m_refreshAlerts = [refresh]
+        {
+            for (auto& f : refresh) f();
+        };
+        m_updating = true;
+        m_refreshAlerts();
+        m_updating = false;
+    }
+
+    winrt::fire_and_forget MainWindow::Confirm(std::wstring title, std::wstring body, std::wstring yes, std::function<void()> onYes)
+    {
+        auto lifetime = get_strong();
+        if (co_await ShowDialog(title, body, yes, L"Cancel") == Controls::ContentDialogResult::Primary && onYes) onYes();
+    }
+
     void MainWindow::SaveSettings()
     {
         ::orbit::save_settings(m_settings);
+    }
+
+    // A finished scan's result, kept for the health score and the Orbit view (dash_record).
+    void MainWindow::RecordResults(::orbit::app::ToolModel const& model, bool failed)
+    {
+        auto recs = model.dash(failed);
+        if (recs.empty()) return;
+        const double now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+        for (auto& [key, data] : recs) ::orbit::status::dash_record(m_settings, key, std::move(data), now);
+        m_healthAt = 0;   // (the Orbit view re-reads its health)
+        SaveSettings();
     }
 
     // ---- the planet -------------------------------------------------------------------------
@@ -470,7 +767,16 @@ namespace winrt::Orbit::implementation
         const auto* spec = ::orbit::render::find_planet(kPages[m_page].planet);
         const double reach = spec && spec->ringed ? 0.6 * ::orbit::render::kRingOuter : 1.0;
         const double textRight = 36 + 460 + 40;                // the page text's column and a gap
-        if (w >= 900)
+        if (OnStatusPage())
+        {
+            if (auto sun = m_status->sun(ContentRoot()))
+            {
+                p.center_x = static_cast<float>((*sun)[0] / w);
+                p.center_y = static_cast<float>((*sun)[1] / h);
+                p.radius = static_cast<float>((*sun)[2] / (std::min)(w, h));
+            }
+        }
+        else if (w >= 900)
         {
             // As big as 0.30 of the smaller side, but never over the text: shrunk to fit between the
             // text and the right edge when the window is too narrow for that.
@@ -502,8 +808,14 @@ namespace winrt::Orbit::implementation
 
     void MainWindow::UpdatePlanetVisibility()
     {
-        // (a tool's results cover the page: the planet rests until they close)
-        const bool show = m_windowVisible && m_section >= 0 && ResultsView().Visibility() != Visibility::Visible;
+        // (a tool's results cover the page: the planet rests until they close; on Status the sun
+        // sits in its card, and rests while that card is scrolled partly out of view)
+        const bool status = OnStatusPage();
+        if (m_status) m_status->set_active(m_windowVisible && status);
+        const bool show = m_windowVisible &&
+                          (m_section == kOrbitSection ||
+                           (m_section >= 0 && ResultsView().Visibility() != Visibility::Visible &&
+                            (!status || (m_status && m_status->sun(ContentRoot())))));
         if (!show)
         {
             // (an animation holds the opacity while it runs: stop it, or the planet stays; a stopped
@@ -658,6 +970,12 @@ namespace winrt::Orbit::implementation
         if (AboutOverlay().Visibility() == Visibility::Visible)
         {
             CloseAbout();
+            e.Handled(true);
+        }
+        else if (OnStatusPage())
+        {
+            m_statusOpen = false;   // back to the sun page
+            RenderTool();
             e.Handled(true);
         }
     }
@@ -829,8 +1147,34 @@ namespace winrt::Orbit::implementation
 
     void MainWindow::RenderTool()
     {
+        // Status: its own page (cards, history, programs), with the sun in its Health card
+        const bool status = OnStatusPage();
+        if (m_status) m_status->root().Visibility(status ? Visibility::Visible : Visibility::Collapsed);
+        if (status)
+        {
+            PageText().Visibility(Visibility::Collapsed);
+            ResultsView().Visibility(Visibility::Collapsed);
+            UpdatePlacement();
+            UpdatePlanetVisibility();
+            return;
+        }
         Tool* t = ToolFor(m_page);
         const auto& p = kPages[m_page];
+        if (!t && m_status && p.key == L"Status")
+        {
+            // its sun page, with View
+            PageText().Visibility(Visibility::Visible);
+            ResultsView().Visibility(Visibility::Collapsed);
+            StartButton().Visibility(Visibility::Visible);
+            StartButton().IsEnabled(true);
+            Controls::ToolTipService::SetToolTip(StartButton(), box_value(L"See your PC live: health, processor, memory, drives and programs"));
+            ScanPanel().Visibility(Visibility::Collapsed);
+            PageNote().Visibility(Visibility::Collapsed);
+            OptionsLink().Visibility(Visibility::Collapsed);
+            UpdatePlacement();
+            UpdatePlanetVisibility();
+            return;
+        }
         const bool results = t && (t->mode == Tool::Mode::Results || t->mode == Tool::Mode::Working);
         PageText().Visibility(results ? Visibility::Collapsed : Visibility::Visible);
         ResultsView().Visibility(results ? Visibility::Visible : Visibility::Collapsed);
@@ -1204,6 +1548,12 @@ namespace winrt::Orbit::implementation
 
     void MainWindow::StartScanOn(size_t page)
     {
+        if (page < kPages.size() && kPages[page].key == L"Status" && m_status)
+        {
+            m_statusOpen = true;   // View: the cards
+            RenderTool();
+            return;
+        }
         Tool* t = ToolFor(page);
         if (!t || Busy() || t->mode == Tool::Mode::Scanning || t->mode == Tool::Mode::Working) return;
         t->model->clear();
@@ -1257,12 +1607,14 @@ namespace winrt::Orbit::implementation
         {
             t->mode = Tool::Mode::Idle;
             SetStatus(L"The scan failed: " + ::orbit::fs::wide(error));
+            RecordResults(*t->model, true);
         }
         else
         {
             t->model->set_result(std::move(result));
             t->mode = Tool::Mode::Results;
             SetStatus(t->model->scan_status());
+            RecordResults(*t->model, false);
         }
         if (page == m_page) m_listPage = SIZE_MAX;   // (a fresh list)
         RenderTool();

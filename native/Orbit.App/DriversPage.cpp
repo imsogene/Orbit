@@ -163,6 +163,11 @@ public:
         open_.clear();
         preset("all");
     }
+    std::vector<std::pair<std::string, Json>> dash(bool failed) const override {
+        const bool err = failed || (!errors_.empty() && updates_.empty());
+        return {{"drivers", Json{{"updates", static_cast<std::int64_t>(updates_.size())},
+                                 {"installed", static_cast<std::int64_t>(installed_.size())}, {"err", err}}}};
+    }
     void clear() override {
         installed_ = updates_ = hidden_ = problems_ = errors_ = Json::array();
         steps_ = Json::object();

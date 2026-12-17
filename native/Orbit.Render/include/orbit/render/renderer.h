@@ -51,6 +51,24 @@ public:
     void set_background(float r, float g, float b) { background_ = {r, g, b, 1.f}; }
     void set_transparent_background() { background_ = {0.f, 0.f, 0.f, 0.f}; }
 
+    // The Orbit view: the black hole with the sections' planets round it, instead of one planet
+    // (while `on`). Positions are target pixels; bodies are drawn in the order given (furthest first),
+    // those not `front` before the hole and the rest after it.
+    struct OrbitDraw {
+        std::wstring id;
+        float x = 0, y = 0, r = 0;
+        float dim = 0;        // how far it fades towards the page (0..1)
+        bool front = false;   // in front of the hole
+    };
+    struct OrbitScene {
+        bool on = false;
+        float hole_x = 0, hole_y = 0, shadow = 0, tilt = 0;
+        float clock = 0;          // the disc's and stars' time (s)
+        float px_per_unit = 1;    // target pixels per layout pixel (DPI)
+        std::vector<OrbitDraw> bodies;
+    };
+    void set_orbit(OrbitScene scene) { orbit_ = std::move(scene); }
+
     // Draws the planet as it is `seconds` into its spin, to the swap chain, and presents (vsync).
     void render(double seconds);
 
@@ -73,6 +91,8 @@ private:
     void create_meshes();
     void ensure_targets(UINT width, UINT height);
     void draw_scene(ID3D11RenderTargetView* target, UINT width, UINT height, double seconds, bool straight);
+    void draw_planet(const PlanetSpec& p, float cx, float cy, float radius_px, UINT width, UINT height, double seconds, float dim);
+    void draw_orbit(UINT width, UINT height, double seconds);
     const Maps& maps_for(const PlanetSpec& p);
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> load_map(const std::wstring& file, bool srgb);
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> solid(std::uint32_t rgba);
@@ -93,10 +113,10 @@ private:
     Microsoft::WRL::ComPtr<ID3D11DepthStencilView> depth_dsv_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> resolved_srv_;
 
-    Microsoft::WRL::ComPtr<ID3D11VertexShader> planet_vs_, ring_vs_, halo_vs_, final_vs_;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> planet_ps_, ring_ps_, halo_ps_, final_ps_;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> planet_vs_, ring_vs_, halo_vs_, final_vs_, sky_vs_, hole_vs_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> planet_ps_, ring_ps_, halo_ps_, final_ps_, sky_ps_, hole_ps_;
     Microsoft::WRL::ComPtr<ID3D11InputLayout> layout_;
-    Microsoft::WRL::ComPtr<ID3D11Buffer> frame_cb_, halo_cb_, final_cb_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> frame_cb_, halo_cb_, final_cb_, orbit_cb_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> raster_back_, raster_none_;
     Microsoft::WRL::ComPtr<ID3D11DepthStencilState> depth_write_, depth_read_, depth_off_;
@@ -106,6 +126,7 @@ private:
 
     std::map<std::wstring, std::unique_ptr<Maps>, std::less<>> maps_;
     const PlanetSpec* planet_ = nullptr;
+    OrbitScene orbit_;
     Placement placement_;
     struct { float r, g, b, a; } background_{0.f, 0.f, 0.f, 0.f};   // sRGB, a = 1: opaque
     std::uint32_t frame_ = 0;

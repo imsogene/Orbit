@@ -270,6 +270,12 @@ public:
         ticked_.clear();
         open_.clear();
     }
+    std::vector<std::pair<std::string, Json>> dash(bool failed) const override {
+        bool err = failed;
+        for (const auto& m : meta_)
+            if (data_.contains(m.id) && !data_[m.id]["error"].is_null()) err = true;
+        return {{"cleaner", Json{{"bytes", failed ? 0 : selected_bytes()}, {"err", err}}}};
+    }
 
     std::wstring scan_status() const override {
         bool failed = false;

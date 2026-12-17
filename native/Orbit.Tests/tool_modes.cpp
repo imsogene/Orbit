@@ -30,6 +30,13 @@
 #include "orbit/insights.h"
 #include "orbit/dumps.h"
 #include "orbit/zip.h"
+#include "orbit/monitor.h"
+#include <windows.h>
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
+#include "orbit/status.h"
+#include <algorithm>
+#include <thread>
 #include "orbit/winutil.h"
 
 namespace {
@@ -297,6 +304,151 @@ int run_tool_mode(int argc, wchar_t** argv, bool& handled) {
         }
         r["ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
         out = r.dump();
+    } else if (mode == L"--status" && argc >= 3) {   // specs | sensors | sample | power | battery | net: read-only, timed
+        namespace mon = orbit::monitor;
+        const std::wstring which = argv[2];
+        const auto t0 = std::chrono::steady_clock::now();
+        orbit::Json r;
+        if (which == L"specs") r = mon::system_specs();
+        else if (which == L"sensors") r = {{"gpus", mon::gpu_sensors()}};
+        else if (which == L"power") r = mon::power_plans();
+        else if (which == L"battery") r = {{"battery", mon::battery_status()}};
+        else if (which == L"net") r = mon::network();
+        else if (which == L"stress") {   // the Status sampler's readings, over and over on a worker thread (read-only)
+            const int rounds = argc >= 4 ? _wtoi(argv[3]) : 10;
+            std::thread([&] {
+                orbit::win::com_thread();
+                mon::Counters c;
+                mon::Tracker tr;
+                std::map<std::wstring, int> seen;
+                for (int i = 0; i < rounds; ++i) {
+                    mon::cpu_times();
+                    mon::memory_status();
+                    c.collect();
+                    mon::gpu_sensors();
+                    orbit::cleaner::list_drives();
+                    mon::core_times();
+                    mon::battery_status();
+                    mon::uptime_seconds();
+                    if (i == 0) mon::system_specs();
+                    mon::power_plans();
+                    mon::network();
+                    tr.update(mon::process_snapshot(), i * 1.0);
+                    for (const auto& row : tr.rows()) {
+                        const std::wstring path = mon::process_path(row.pid);
+                        if (path.empty() || seen.count(path)) continue;
+                        seen[path] = 1;
+                        orbit::insights::file_description(path);
+                        orbit::win::icon_bgra(path, 0, 24);
+                    }
+                    std::fwprintf(stderr, L"round %d: %zu programs, %zu paths\n", i, tr.rows().size(), seen.size());
+                }
+            }).join();
+            r = {{"ok", true}};
+        }
+        else {   // sample: two collects a second apart, like the page's first tick
+            mon::Counters c;
+            mon::Tracker tr;
+            const auto cpu0 = mon::cpu_times();
+            const auto cores0 = mon::core_times();
+            c.collect();
+            tr.update(mon::process_snapshot(), 0.0);
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            const auto s = c.collect();
+            tr.update(mon::process_snapshot(), 1.0);
+            r["cpu"] = mon::usage_from(cpu0, mon::cpu_times());
+            const auto cores1 = mon::core_times();
+            orbit::Json cores = orbit::Json::array();
+            for (size_t i = 0; i < cores0.size() && i < cores1.size(); ++i) cores.push_back(mon::usage_from(cores0[i], cores1[i]));
+            r["cores"] = cores;
+            r["memory"] = mon::memory_status();
+            orbit::Json rates = orbit::Json::object();
+            for (const auto& [k, v] : s.rates) rates[k] = v;
+            r["rates"] = rates;
+            r["gpu_pids"] = s.gpu_by_pid.size();
+            r["uptime"] = mon::uptime_seconds();
+            r["processes"] = tr.processes();
+            auto rows = tr.rows();
+            std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.mem > b.mem; });
+            orbit::Json top = orbit::Json::array();
+            for (size_t i = 0; i < rows.size() && i < 8; ++i)
+                top.push_back({orbit::fs::utf8(rows[i].exe), rows[i].pid, rows[i].mem, rows[i].cpu, rows[i].threads, rows[i].io_rate});
+            r["top_by_mem"] = top;
+        }
+        r["ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        out = r.dump();
+    } else if (mode == L"--status-parity" && argc >= 3) {   // <file>: made-up cases -> the health and alert rules (parity)
+        namespace st = orbit::status;
+        std::ifstream f(argv[2], std::ios::binary);
+        const orbit::Json cases = orbit::Json::parse(std::string(std::istreambuf_iterator<char>(f), {}));
+        orbit::Json r = orbit::Json::array();
+        auto opt = [](const orbit::Json& v) { return v.is_number() ? std::optional<double>(v.get<double>()) : std::nullopt; };
+        for (const orbit::Json& c : cases) {
+            const std::string fn = c["fn"];
+            if (fn == "health") {
+                const auto h = st::health_score(c["res"], c["drives"], c["alerts"].get<int>(), c["now"].get<double>());
+                orbit::Json lost = orbit::Json::array();
+                for (const auto& l : h.lost) lost.push_back({l.points, l.why, l.page});
+                r.push_back({h.score ? orbit::Json(*h.score) : orbit::Json(nullptr), lost, st::health_word(h.score)});
+            } else if (fn == "live") {
+                st::LiveReadings lr;
+                lr.cpu_avg = c["cpu_avg"].get<double>();
+                lr.mem_pct = opt(c["mem"]);
+                lr.drive_pct = opt(c["drive"]);
+                lr.cpu_temp = opt(c["cpu_temp"]);
+                lr.gpu_temp = opt(c["gpu_temp"]);
+                const auto [sc, word] = st::live_health(lr);
+                r.push_back({sc, word});
+            } else if (fn == "section") {
+                const orbit::Json drives = c.contains("drives") ? c["drives"] : orbit::cleaner::list_drives();
+                r.push_back(st::section_health(c["res"], drives, c["sys"].get<std::string>(), c["now"].get<double>()));
+            } else if (fn == "dash") {   // a run of dash_record calls on one settings object
+                orbit::Json settings = c["settings"];
+                for (const orbit::Json& step : c["steps"])
+                    st::dash_record(settings, step[0].get<std::string>(), step[1], step[2].get<double>(), step[3].get<bool>());
+                r.push_back(settings["dash"]);
+            } else if (fn == "alerts") {   // a run of looks: [now, cpu, mem, drives, sensors]
+                st::Alerts a;
+                const orbit::Json cfg = st::alert_config(c["settings"]);
+                orbit::Json looks = orbit::Json::array();
+                for (const orbit::Json& step : c["steps"]) {
+                    std::vector<st::Alerts::Popup> pops;
+                    const bool changed = a.check(step[0].get<double>(), cfg, opt(step[1]), opt(step[2]), step[3], step[4], pops);
+                    orbit::Json act = orbit::Json::object();
+                    for (const auto& [k, v] : a.active()) act[k] = v;
+                    orbit::Json pp = orbit::Json::array();
+                    for (const auto& p : pops) pp.push_back({p.title, p.text});
+                    looks.push_back({changed, act, pp});
+                }
+                r.push_back(looks);
+            }
+        }
+        out = r.dump();
+    } else if (mode == L"--symbolize" && argc >= 4) {   // <module file> <offset hex>...: function and line from its .pdb
+        HANDLE proc = GetCurrentProcess();
+        SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+        SymInitializeW(proc, nullptr, FALSE);
+        const DWORD64 base = 0x10000000;
+        const DWORD64 got = SymLoadModuleExW(proc, nullptr, argv[2], nullptr, base, 0, nullptr, 0);
+        orbit::Json r = orbit::Json::array();
+        for (int i = 3; i < argc; ++i) {
+            const DWORD64 addr = base + std::wcstoull(argv[i], nullptr, 16);
+            alignas(SYMBOL_INFOW) char buf[sizeof(SYMBOL_INFOW) + 512 * sizeof(wchar_t)]{};
+            auto* sym = reinterpret_cast<SYMBOL_INFOW*>(buf);
+            sym->SizeOfStruct = sizeof(SYMBOL_INFOW);
+            sym->MaxNameLen = 511;
+            DWORD64 disp = 0;
+            std::string where = got ? "?" : "module not loaded";
+            if (got && SymFromAddrW(proc, addr, &disp, sym)) where = orbit::fs::utf8(sym->Name);
+            IMAGEHLP_LINEW64 line{};
+            line.SizeOfStruct = sizeof line;
+            DWORD ld = 0;
+            if (got && SymGetLineFromAddrW64(proc, addr, &ld, &line))
+                where += " (" + orbit::fs::utf8(orbit::fs::basename(line.FileName)) + ":" + std::to_string(line.LineNumber) + ")";
+            r.push_back(orbit::fs::utf8(argv[i]) + " " + where);
+        }
+        SymCleanup(proc);
+        out = r.dump(1);
     } else if (mode == L"--temp-roots") {
         orbit::Json r = orbit::Json::array();
         for (const auto& p : orbit::cleaner::temp_roots()) r.push_back(orbit::fs::utf8(p));
