@@ -69,9 +69,8 @@
                                    Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                         <Button x:Name="StartButton" Style="{StaticResource AccentButtonStyle}" Margin="0,14,0,0"
                                 Padding="22,9" Click="Start_Click" />
-                        <HyperlinkButton x:Name="OptionsLink" Content="Cleaning options" Click="CleanOptions_Click" Padding="0,4"
-                                         Visibility="Collapsed"
-                                         ToolTipService.ToolTip="Cookies to keep, your own folders to clean, and what's never touched" />
+                        <HyperlinkButton x:Name="OptionsLink" Content="Cleaning options" Click="OptionsLink_Click" Padding="0,4"
+                                         Visibility="Collapsed" />
                         <StackPanel x:Name="ScanPanel" Visibility="Collapsed" Spacing="8" Margin="0,14,0,0">
                             <ProgressBar x:Name="ScanProgress" IsIndeterminate="True" Maximum="1" />
                             <TextBlock x:Name="ScanLine" TextTrimming="CharacterEllipsis" Style="{StaticResource CaptionTextBlockStyle}"

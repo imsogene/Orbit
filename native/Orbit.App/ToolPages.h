@@ -120,6 +120,9 @@ public:
     virtual void chose(int) {}
 
     virtual std::wstring preset_tip(const std::string& key) const;
+    // Start runs the job straight from the planet page, without a scan or a list (Optimize's safe
+    // jobs): choose("quick") then job(); finish() takes it back to the planet with a note.
+    virtual bool one_click() const { return false; }
     virtual std::wstring start_tip() const {
         return L"Look for what can go. Scanning only reads; nothing changes until you choose";
     }

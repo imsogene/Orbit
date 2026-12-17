@@ -65,6 +65,7 @@ namespace winrt::Orbit::implementation
 
         // The Clean tools
         void Start_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
+        void OptionsLink_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
         void Stop_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
         void Rescan_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
         void CloseResults_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
@@ -108,7 +109,7 @@ namespace winrt::Orbit::implementation
     private:
         struct Tool
         {
-            enum class Mode { Idle, Scanning, Results, Working };
+            enum class Mode { Idle, Scanning, Results, Working, Running };   // Running: a one-click job on the planet page
             std::unique_ptr<::orbit::app::ToolModel> model;
             Mode mode = Mode::Idle;
             std::shared_ptr<std::atomic<bool>> cancel;
@@ -127,6 +128,8 @@ namespace winrt::Orbit::implementation
         std::int64_t KeyOf(winrt::Windows::Foundation::IInspectable const& element);
         void ScanDone(size_t page, ::orbit::Json result, std::string error);
         void JobDone(size_t page, ::orbit::Json result, std::string error, double started);
+        void RunOnPage(size_t page);                                    // a one-click tool's job (Optimize)
+        void LaunchJob(size_t page, ::orbit::app::Job job);            // on a worker thread, then JobDone
         ::orbit::app::Progress ProgressFor(size_t page);
         bool Busy() const { return m_busyPage != SIZE_MAX; }
         // The status line (bottom right) belongs to the view it was set on, or to the given tool page:

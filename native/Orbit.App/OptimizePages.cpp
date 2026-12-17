@@ -11,6 +11,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <thread>
 
 #include "orbit/analyze.h"
 #include "orbit/cleaner.h"
@@ -726,10 +727,18 @@ private:
 };
 
 // ============================================================================================================
-// Maintenance: Windows' own refresh jobs. Tick them and run them; each one's result shows on its row.
+// Maintenance: Windows' own refresh jobs. Optimize runs the safe ones straight away from the planet page;
+// "Choose jobs" opens them all as a list to tick and run, each one's result on its row.
+
+// The ones Optimize runs: quick, nothing closes, nothing needs a restart (the last two need
+// administrator rights and are left out without them).
+bool safe_job(const std::string& key) {
+    return key == "dns" || key == "thumbs" || key == "icons" || key == "trim" || key == "standby";
+}
 
 class Maintenance final : public ToolModel {
 public:
+    bool one_click() const override { return true; }
     Scanner scanner() const override {
         return [](const std::atomic<bool>&, const Progress&) { return Json{{"admin", win::is_admin()}}; };
     }
@@ -800,7 +809,9 @@ public:
         if (key == "quick") return L"The quick, harmless ones: DNS, thumbnails and icons";
         return ToolModel::preset_tip(key);
     }
-    std::wstring start_tip() const override { return L"Choose which of Windows' refresh jobs to run"; }
+    std::wstring start_tip() const override {
+        return L"Runs Windows' quick, safe refresh jobs: DNS, thumbnails, icons, and as administrator SSD TRIM and standby memory";
+    }
 
     std::optional<Confirm> confirm() const override {
         std::vector<std::wstring> notes;
@@ -812,9 +823,21 @@ public:
     }
     Job job() const override {
         std::vector<std::string> keys;
-        for (auto& j : maint::jobs())
-            if (ticked_.count(j.key)) keys.push_back(j.key);
-        return [keys](const Progress& progress) {
+        if (action_ == "quick") {   // Optimize: the safe ones this PC can run
+            const bool admin = win::is_admin();
+            for (auto& j : maint::jobs())
+                if (safe_job(j.key) && (!j.admin || admin)) keys.push_back(j.key);
+        } else {
+            for (auto& j : maint::jobs())
+                if (ticked_.count(j.key)) keys.push_back(j.key);
+        }
+#ifndef NDEBUG
+        // Tests: ORBIT_TEST_FAKE_JOBS=1 pretends to run them (progress, a short wait, "done"); nothing runs.
+        const bool fake = ::GetEnvironmentVariableW(L"ORBIT_TEST_FAKE_JOBS", nullptr, 0) > 0;
+#else
+        constexpr bool fake = false;
+#endif
+        return [keys, fake](const Progress& progress) {
             Json res = Json::object();
             for (size_t i = 0; i < keys.size(); ++i) {
                 std::string title = keys[i];
@@ -822,6 +845,14 @@ public:
                     if (j.key == keys[i]) title = j.title;
                 const double base = double(i) / double(keys.size()), span = 1.0 / double(keys.size());
                 progress(W(title) + L"…", base);
+                if (fake) {
+                    for (int k = 1; k <= 8; ++k) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(120));
+                        progress(W(title) + L" " + std::to_wstring(k * 100 / 8) + L"%", base + span * k / 8);
+                    }
+                    res[keys[i]] = Json::array({true, "(test) " + title + ": nothing was run"});
+                    continue;
+                }
                 try {
                     std::string line = maint::run(keys[i], [&](double f, const std::string& what) {
                         progress(W(what.empty() ? title : what) + (f >= 0 ? L" " + std::to_wstring(static_cast<int>(f * 100)) + L"%" : L"…"),
@@ -852,6 +883,12 @@ public:
         if (ok) add_history("Ran " + plural(ok, "maintenance job"), "", "other");
         a.status = L"Ran " + plural_w(ok + bad, "job") + L": " + std::to_wstring(ok) + L" done" + (bad ? L", " + std::to_wstring(bad) + L" failed" : L"") + L".";
         if (!problems.empty()) a.warning = Confirm{L"Some jobs didn't finish", join_lines(problems), L""};
+        if (action_ == "quick") {   // Optimize: back to the planet, and the note says so (its number counts up)
+            a.back_to_planet = true;
+            a.note = !ok ? L"Optimization didn't finish"
+                     : bad ? L"Optimization complete · " + std::to_wstring(ok) + L" of " + std::to_wstring(ok + bad) + L" jobs done"
+                           : L"Optimization complete · " + plural_w(ok, "job") + L" done";
+        }
         return a;
     }
 

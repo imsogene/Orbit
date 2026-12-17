@@ -1624,13 +1624,19 @@ namespace winrt::Orbit::implementation
             UpdatePlanetVisibility();
             return;
         }
-        const bool scanning = t->mode == Tool::Mode::Scanning;
+        // (a one-click job shows its progress where a scan's does, without Stop)
+        const bool scanning = t->mode == Tool::Mode::Scanning || t->mode == Tool::Mode::Running;
         StartButton().Visibility(scanning || results ? Visibility::Collapsed : Visibility::Visible);
         StartButton().IsEnabled(!Busy());
         Controls::ToolTipService::SetToolTip(StartButton(), box_value(hstring(
             Busy() ? std::wstring(L"Wait until the current task finishes") : t->model->start_tip())));
-        const bool cleanup = t == &m_tools[0];
-        OptionsLink().Visibility(cleanup && !scanning && !results ? Visibility::Visible : Visibility::Collapsed);
+        const bool cleanup = t == &m_tools[0], maintenance = t == &m_tools[10];
+        // the link under the button: Cleanup's options, or Maintenance's full list of jobs to tick
+        OptionsLink().Content(box_value(cleanup ? L"Cleaning options" : L"Choose jobs"));
+        Controls::ToolTipService::SetToolTip(OptionsLink(), box_value(cleanup
+            ? L"Cookies to keep, your own folders to clean, and what's never touched"
+            : L"All of Windows' refresh jobs, to tick the ones to run (Explorer restart, network reset and more)"));
+        OptionsLink().Visibility((cleanup || maintenance) && !scanning && !results ? Visibility::Visible : Visibility::Collapsed);
         OptionsButton().Visibility(cleanup ? Visibility::Visible : Visibility::Collapsed);
         PageNote().Text(hstring(t->note));
         PageNote().Visibility(t->note.empty() || scanning ? Visibility::Collapsed : Visibility::Visible);
@@ -1640,6 +1646,7 @@ namespace winrt::Orbit::implementation
             ScanLine().Text(hstring(t->line));
             ScanProgress().IsIndeterminate(t->frac < 0);
             if (t->frac >= 0) ScanProgress().Value(t->frac);
+            StopButton().Visibility(t->mode == Tool::Mode::Scanning ? Visibility::Visible : Visibility::Collapsed);
             StopButton().IsEnabled(!(t->cancel && *t->cancel));
         }
         if (results)
@@ -2053,12 +2060,12 @@ namespace winrt::Orbit::implementation
                 auto self = weak.get();
                 if (!self) return;
                 Tool* t = self->ToolFor(page);
-                if (!t || (t->mode != Tool::Mode::Scanning && t->mode != Tool::Mode::Working)) return;
+                if (!t || (t->mode != Tool::Mode::Scanning && t->mode != Tool::Mode::Working && t->mode != Tool::Mode::Running)) return;
                 if (t->cancel && *t->cancel) return;
                 t->line = line;
                 t->frac = frac;
                 if (self->m_page != page) return;
-                if (t->mode == Tool::Mode::Scanning)
+                if (t->mode == Tool::Mode::Scanning || t->mode == Tool::Mode::Running)
                 {
                     self->ScanLine().Text(hstring(line));
                     self->ScanProgress().IsIndeterminate(frac < 0);
@@ -2075,7 +2082,43 @@ namespace winrt::Orbit::implementation
 
     void MainWindow::Start_Click(IInspectable const&, RoutedEventArgs const&)
     {
+        if (Tool* t = ToolFor(m_page); t && t->model->one_click())
+        {
+            RunOnPage(m_page);
+            return;
+        }
         StartScan();
+    }
+
+    // Cleanup: its options. Maintenance: the full list of jobs, to tick (its old scan and list).
+    void MainWindow::OptionsLink_Click(IInspectable const& sender, RoutedEventArgs const& e)
+    {
+        if (ToolFor(m_page) == &m_tools[10])
+        {
+            StartScan();
+            return;
+        }
+        CleanOptions_Click(sender, e);
+    }
+
+    // A one-click tool (Optimize): its job runs from the planet page, its progress where a scan's
+    // shows; when it's done the poem plays and the note says so, as after a clean.
+    void MainWindow::RunOnPage(size_t page)
+    {
+        Tool* t = ToolFor(page);
+        if (!t || Busy() || t->mode != Tool::Mode::Idle) return;
+        EndIntro();
+        t->model->choose("quick");
+        auto job = t->model->job();
+        t->note.clear();
+        t->mode = Tool::Mode::Running;
+        t->cancel.reset();
+        t->line = L"Starting…";
+        t->frac = 0;
+        m_busyPage = page;
+        SetStatus(L"Working…", page);
+        RenderTool();
+        LaunchJob(page, std::move(job));
     }
 
     void MainWindow::StartScan()
@@ -2092,7 +2135,7 @@ namespace winrt::Orbit::implementation
             return;
         }
         Tool* t = ToolFor(page);
-        if (!t || Busy() || t->mode == Tool::Mode::Scanning || t->mode == Tool::Mode::Working) return;
+        if (!t || Busy() || t->mode == Tool::Mode::Scanning || t->mode == Tool::Mode::Working || t->mode == Tool::Mode::Running) return;
         t->model->clear();
         t->note.clear();
         t->mode = Tool::Mode::Scanning;
@@ -2287,6 +2330,11 @@ namespace winrt::Orbit::implementation
         m_busyPage = page;
         SetStatus(L"Working…", page);
         RenderTool();
+        LaunchJob(page, std::move(job));
+    }
+
+    void MainWindow::LaunchJob(size_t page, ::orbit::app::Job job)
+    {
         FILETIME ft;
         ::GetSystemTimePreciseAsFileTime(&ft);
         const double started = ::orbit::fs::filetime_to_unix(ft);
@@ -2321,16 +2369,17 @@ namespace winrt::Orbit::implementation
         Tool* t = ToolFor(page);
         if (!t) return;
         m_busyPage = SIZE_MAX;
+        const bool onPage = t->mode == Tool::Mode::Running;   // (a one-click job: there's no list to go back to)
         if (!error.empty())
         {
-            t->mode = Tool::Mode::Results;
+            t->mode = onPage ? Tool::Mode::Idle : Tool::Mode::Results;
             SetStatus(L"It didn't finish: " + ::orbit::fs::wide(error), page);
             ShowDialog(L"It didn't finish", ::orbit::fs::wide(error), L"", L"Close");
         }
         else
         {
             auto done = t->model->finish(result);
-            t->mode = done.back_to_planet ? Tool::Mode::Idle : Tool::Mode::Results;
+            t->mode = done.back_to_planet || onPage ? Tool::Mode::Idle : Tool::Mode::Results;
             t->note = done.note;
             SetStatus(done.status, page);
             if (done.warning) ShowDialog(done.warning->title, done.warning->body, L"", L"Close");
@@ -2338,7 +2387,7 @@ namespace winrt::Orbit::implementation
             {
                 m_listPage = SIZE_MAX;
                 RenderTool();
-                PlayIntro();
+                PlayIntro(onPage);   // (a one-click job ran with the planet in view: it stays)
                 const auto h = ::orbit::last_undoable(::orbit::load_history());
                 if (!h.is_null() && h.contains("t") && h["t"].is_number() && h["t"].get<double>() >= started - 1) OfferUndo(h);
                 return;

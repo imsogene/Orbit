@@ -78,7 +78,7 @@ inline constexpr std::array<PageInfo, 17> kPages{{
      L"Clear registry entries left by removed programs, with a backup first.",
      L"Saturn sweeps its rings of stray debris;\nonly what belongs keeps turning free."},
     {L"Maintenance", L"Optimize", L"Maintenance", L"neptune", L"Tune up Windows", L"Optimize",
-     L"Rebuild caches, refresh the network, check system files and more.",
+     L"Refresh Windows' caches, trim your SSDs and free up memory in one go.",
      L"Oil the gears and sweep the floor;\nthe old machine runs as before."},
     {L"Shutdown Scheduler", L"Optimize", L"Shutdown", L"moon", L"", L"Arm Schedule",
      L"Shut down, restart, sleep or hibernate at a time you choose.",
