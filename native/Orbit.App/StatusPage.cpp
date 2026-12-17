@@ -393,10 +393,13 @@ struct StatusPage::Impl : std::enable_shared_from_this<Impl> {
   <Grid RowSpacing='2' ColumnSpacing='8'>
     <Grid.RowDefinitions><RowDefinition Height='Auto'/><RowDefinition Height='Auto'/><RowDefinition Height='*' MinHeight='46'/><RowDefinition Height='Auto'/></Grid.RowDefinitions>
     <Grid.ColumnDefinitions><ColumnDefinition Width='*'/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>
-    <StackPanel Orientation='Horizontal' Spacing='8' VerticalAlignment='Center'>
+    <Grid ColumnSpacing='8' VerticalAlignment='Center'>
+      <Grid.ColumnDefinitions><ColumnDefinition Width='Auto'/><ColumnDefinition Width='Auto'/><ColumnDefinition Width='*'/></Grid.ColumnDefinitions>
       <FontIcon x:Name='Icon' FontSize='14' Glyph='{}' Foreground='{{ThemeResource TextFillColorSecondaryBrush}}'/>
-      <TextBlock Text='{}' FontSize='12' FontWeight='SemiBold' CharacterSpacing='90' Foreground='{{ThemeResource TextFillColorSecondaryBrush}}'/>
-    </StackPanel>
+      <TextBlock Grid.Column='1' Text='{}' FontSize='12' FontWeight='SemiBold' CharacterSpacing='90' VerticalAlignment='Center' Foreground='{{ThemeResource TextFillColorSecondaryBrush}}'/>
+      <TextBlock x:Name='Name' Grid.Column='2' FontSize='12' TextTrimming='CharacterEllipsis' VerticalAlignment='Center' Margin='2,0,0,0'
+          Foreground='{{ThemeResource TextFillColorSecondaryBrush}}'/>
+    </Grid>
     <Border x:Name='ChipBox' Grid.Column='1' CornerRadius='10' Padding='9,2,9,3' Visibility='Collapsed'
         Background='{{ThemeResource SubtleFillColorSecondaryBrush}}'>
       <TextBlock x:Name='Chip' FontSize='12' Foreground='{{ThemeResource TextFillColorSecondaryBrush}}'/>
@@ -678,15 +681,15 @@ struct StatusPage::Impl : std::enable_shared_from_this<Impl> {
         lr.cpu_temp = cpu_temp;
         lr.gpu_temp = gpu_temp;
         const auto [score, word] = st::live_health(lr);
-        std::wstring chip;
-        {
-            const std::string name = jstr(specs, "cpu");
-            static const std::regex re(R"(\b((?:i[3579]|Ryzen \d|Ultra \d|Xeon|Athlon|Celeron|Pentium)[- ]?[\w-]*\d[\w-]*))");
-            std::smatch m;
-            if (std::regex_search(name, m, re)) chip = W(m[1].str());
-            else if (!name.empty()) chip = W(name.substr(name.find_last_of(' ') + 1));
-        }
-        set_card("health", std::to_wstring(score), W(word), L"", fmt_up(uptime), chip);
+        // under the sun: this PC's name (as Settings > System shows it; the processor is on its card)
+        static const std::wstring pc_name = [] {
+            wchar_t buf[256]{};
+            DWORD n = static_cast<DWORD>(std::size(buf));
+            if (::GetComputerNameExW(ComputerNamePhysicalDnsHostname, buf, &n)) return std::wstring(buf, n);
+            n = static_cast<DWORD>(std::size(buf));
+            return ::GetComputerNameW(buf, &n) ? std::wstring(buf, n) : std::wstring();
+        }();
+        set_card("health", std::to_wstring(score), W(word), L"", fmt_up(uptime), pc_name);
 
         // CPU
         const double cpu = s.cpu.value_or(0);
@@ -695,6 +698,7 @@ struct StatusPage::Impl : std::enable_shared_from_this<Impl> {
                  state_word(cpu) + L" · " +
                      (ncores ? std::format(L"{} cores", static_cast<int>(*ncores)) : std::format(L"{} threads", s.cores.size())) +
                      std::format(L" · {} processes", procs.size()));
+        set_name("cpu", W(jstr(specs, "cpu")));
         draw_cores(s.cores);
 
         // GPU
@@ -703,9 +707,13 @@ struct StatusPage::Impl : std::enable_shared_from_this<Impl> {
         if (auto fan = jopt(g0, "fan"); fan && !gchip.empty()) gchip += L" · fan " + fmt0(*fan) + L"%";
         std::wstring gfoot = state_word(gpu.value_or(0));
         if (auto used = jopt(g0, "mem_used")) gfoot += L" · " + W(orbit::fmt_bytes(*used * 1024 * 1024)) + L" VRAM";
-        else if (!specs.value("gpus", Json::array()).empty()) {
-            static const std::wregex vendor(LR"(^(NVIDIA|AMD|Intel\(R\)|Intel)\s+(GeForce\s+)?)");
-            gfoot += L" · " + std::regex_replace(W(specs["gpus"][0].get<std::string>()), vendor, L"");
+        {   // its name: the card the readings come from, else the first one Windows lists
+            std::string gname = g0.is_object() ? jstr(g0, "name") : std::string();
+            if ((gname.empty() || gname == "NVIDIA graphics") && !specs.value("gpus", Json::array()).empty() && specs["gpus"][0].is_string())
+                gname = specs["gpus"][0].get<std::string>();
+            static const std::wregex marks(LR"(\s*\((R|TM|r|tm)\))"), vendor(LR"(^(NVIDIA|AMD|Intel)\s+)");
+            const std::wstring full = std::regex_replace(W(gname), marks, L"");
+            set_name("gpu", std::regex_replace(full, vendor, L""), full);   // ("GeForce RTX 4090" fits beside the chip)
         }
         const auto watts = jopt(g0, "power");
         set_card("gpu", gpu ? fmt0(*gpu) : L"—", gpu ? L"%" : L"", gchip, gfoot, watts ? std::format(L"{:.0f} W", *watts) : L"");
@@ -772,11 +780,20 @@ struct StatusPage::Impl : std::enable_shared_from_this<Impl> {
         fill_power();
     }
 
+    // the hardware's name beside a card's title (the processor, the graphics card); the whole of it
+    // in a tooltip when it doesn't fit
+    void set_name(const std::string& key, const std::wstring& name, const std::wstring& full = L"") {
+        auto t = part<Controls::TextBlock>(card.at(key), L"Name");
+        if (std::wstring_view(t.Text()) == name) return;
+        t.Text(hstring(name));
+        const std::wstring tip = full.empty() ? name : full;
+        Controls::ToolTipService::SetToolTip(t, tip.empty() ? nullptr : box_value(hstring(tip)));
+    }
     void retitle(const std::string& key, const wchar_t* glyph, const wchar_t* title) {
         auto c = card.at(key);
         auto icon = part<Controls::FontIcon>(c, L"Icon");
         if (icon.Glyph() != glyph) icon.Glyph(glyph);
-        auto row = icon.Parent().as<Controls::StackPanel>();
+        auto row = icon.Parent().as<Controls::Panel>();
         auto t = row.Children().GetAt(1).as<Controls::TextBlock>();
         if (t.Text() != title) t.Text(title);
     }
