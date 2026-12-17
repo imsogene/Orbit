@@ -206,6 +206,13 @@ TEST(render_orbit_view) {
             sc.clock = static_cast<float>(_wtof(v));
             free(v);
         }
+        // ORBIT_RENDER_PAN=<x>,<y>: the sky moved on that far (the welcome film's flight)
+        if (_wdupenv_s(&v, &n, L"ORBIT_RENDER_PAN") == 0 && v) {
+            wchar_t* end = nullptr;
+            sc.pan_x = static_cast<float>(std::wcstod(v, &end));
+            if (end && *end == L',') sc.pan_y = static_cast<float>(std::wcstod(end + 1, nullptr));
+            free(v);
+        }
     }
     std::vector<int> order(orbit::render::kOrbitBodies);
     for (int i = 0; i < orbit::render::kOrbitBodies; ++i) order[i] = i;
@@ -234,4 +241,52 @@ TEST(render_orbit_view) {
         CHECK(save_png(*out / L"orbit.png", img, W, H));
         std::printf("    orbit view: %.3f ms per frame at 1920 x 1200 (GPU)\n", r.measure_frame_ms(1920, 1200, 60));
     }
+}
+
+// The welcome film's sky: no hole, the view flown on (panned) at 150% scaling, a lone star flaring,
+// and the stars streaming at warp. Saved as welcome_sky.png and welcome_warp.png with ORBIT_RENDER_OUT.
+TEST(render_welcome_sky) {
+    Com com;
+    orbit::render::Renderer r(maps_dir());
+    constexpr UINT W = 1920, H = 1200;
+    r.set_background(6 / 255.f, 6 / 255.f, 9 / 255.f);
+    orbit::render::Renderer::OrbitScene sc;
+    sc.on = true;
+    sc.hole_x = W / 2.f;
+    sc.hole_y = H / 2.f;
+    sc.shadow = 0;   // (no hole yet)
+    sc.px_per_unit = 1.5f;
+    sc.clock = 15.4f;
+    sc.pan_x = 557 * 1.5f;   // (where the film is at 15.4 s)
+    sc.pan_y = 123 * 1.5f;
+    sc.hero_x = W * 0.5f;
+    sc.hero_y = H * 0.4f;
+    sc.hero = 1.f;
+    sc.hero_flare = 1.f;
+    sc.bodies.push_back({L"rust", W * 0.3f, H * 0.5f, 300.f, 0.f, true});
+    r.set_orbit(sc);
+    const auto img = r.render_offscreen(W, H, 2.0);
+    // the lone star is bright, Mars is drawn, and nothing is left black where the hole would be
+    CHECK(at(img, W, W / 2, static_cast<UINT>(H * 0.4f)).lum() > 200);
+    CHECK(at(img, W, static_cast<UINT>(W * 0.3f), H / 2).lum() > 30);
+    CHECK(at(img, W, W / 2, H / 2).a == 255);
+    // no stray lines: across the sky, no more than a few percent of pixels are bright
+    int bright = 0, total = 0;
+    for (UINT y = 0; y < H; y += 3)
+        for (UINT x = static_cast<UINT>(W * 0.55f); x < W; x += 3) {
+            ++total;
+            if (at(img, W, x, y).lum() > 120) ++bright;
+        }
+    CHECK(bright * 100 < total * 2);
+    const auto out = out_dir();
+    if (out) CHECK(save_png(*out / L"welcome_sky.png", img, W, H));
+    sc.warp = 0.25f;
+    sc.warp_x = W / 2.f;
+    sc.warp_y = H / 2.f;
+    sc.hero = 0;
+    sc.bodies.clear();
+    r.set_orbit(sc);
+    const auto warp = r.render_offscreen(W, H, 2.0);
+    CHECK(at(warp, W, W / 2, H / 2).a == 255);
+    if (out) CHECK(save_png(*out / L"welcome_warp.png", warp, W, H));
 }

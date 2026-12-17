@@ -18,6 +18,7 @@
 #include "StatusPage.h"
 #include "OrbitView.h"
 #include "ToolPages.h"
+#include "Welcome.h"
 #include "orbit/insights.h"
 #include "orbit/json.h"
 
@@ -221,9 +222,16 @@ namespace winrt::Orbit::implementation
         // After a clean (or anything that goes back to the planet with a note): the poem comes back
         // word by word, then the page and the planet fade in, and the note ("Freed 1.4 GB") rises in,
         // counts up to its number and catches the light once.
-        void PlayIntro();
+        void PlayIntro(bool keepPlanet = false);   // keepPlanet: the planet is already in place (after the welcome film)
         void IntroTick();
         void EndIntro();
+        bool m_introKeepPlanet = false;
+        // The welcome film ("First Light", Welcome.h): once on a new PC, or again from About. It
+        // lands on Clean > Cleanup.
+        void StartWelcome();
+        std::unique_ptr<::orbit::app::WelcomeFilm> m_welcome;
+        bool m_welcomeHides = false;           // the page's planet rests under the film
+        ::orbit::render::Placement m_placement;   // where the page's planet is now
         winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer m_testTimer{ nullptr };   // (Debug test hooks)
         winrt::event_token m_introToken{};
         bool m_introOn = false;

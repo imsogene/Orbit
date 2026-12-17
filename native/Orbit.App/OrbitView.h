@@ -13,7 +13,9 @@ namespace orbit::app {
 
 class OrbitView {
 public:
-    explicit OrbitView(std::function<void(int section)> open);   // UI thread
+    // open: a planet was clicked; replay: the little play button (top right) was pressed, to watch
+    // the welcome film again.
+    OrbitView(std::function<void(int section)> open, std::function<void()> replay);   // UI thread
     ~OrbitView();
     OrbitView(const OrbitView&) = delete;
     OrbitView& operator=(const OrbitView&) = delete;
@@ -30,6 +32,7 @@ private:
     int hit(double x, double y) const;
 
     std::function<void(int)> open_;
+    std::function<void()> replay_;
     PlanetHost* planets_ = nullptr;
     bool active_ = false;
     winrt::Microsoft::UI::Xaml::Controls::Grid root_{nullptr};

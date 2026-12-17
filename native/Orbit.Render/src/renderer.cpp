@@ -65,8 +65,11 @@ struct OrbitConstants {
     XMFLOAT4 hole;    // centre (px), shadow radius (px), tilt
     XMFLOAT4 clock;   // time, star cell (px), the view's slope over the disc, march steps
     XMFLOAT4 page;    // page colour (linear), px per layout pixel
+    XMFLOAT4 fx;      // sky brightness, pan (px), warp
+    XMFLOAT4 warp;    // the point the stars stream from (px)
+    XMFLOAT4 hero;    // a lone star: position (px), flare, brightness
 };
-static_assert(sizeof(FrameConstants) % 16 == 0);
+static_assert(sizeof(OrbitConstants) == 6 * 16, "OrbitConstants must match orbit.hlsli");
 
 struct QuadConstants {
     XMFLOAT4 rect;
@@ -654,11 +657,15 @@ void Renderer::draw_orbit(UINT width, UINT height, double seconds) {
     const float w = static_cast<float>(width), h = static_cast<float>(height);
     const OrbitScene& o = orbit_;
     OrbitConstants oc{};
-    oc.hole = {o.hole_x, o.hole_y, (std::max)(1.f, o.shadow), o.tilt};
+    const bool hole = o.shadow >= 0.5f;   // (the welcome film has none until its end)
+    oc.hole = {o.hole_x, o.hole_y, hole ? (std::max)(1.f, o.shadow) : 0.f, o.tilt};
     // about 90 stars in a 1280 x 800 window (one in each cell of this size)
     const float cell = std::sqrt(1280.f * 800.f / 90.f) * o.px_per_unit;
     oc.clock = {o.clock, cell, 0.13f, software_ ? 90.f : 260.f};
     oc.page = {srgb_to_linear(background_.r), srgb_to_linear(background_.g), srgb_to_linear(background_.b), o.px_per_unit};
+    oc.fx = {std::clamp(o.sky, 0.f, 1.f), o.pan_x, o.pan_y, (std::max)(0.f, o.warp)};
+    oc.warp = {o.warp_x, o.warp_y, 0.f, 0.f};
+    oc.hero = {o.hero_x, o.hero_y, std::clamp(o.hero_flare, 0.f, 1.f), (std::max)(0.f, o.hero)};
     D3D11_MAPPED_SUBRESOURCE mapped{};
     check(context_->Map(orbit_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "map orbit");
     std::memcpy(mapped.pData, &oc, sizeof oc);
@@ -678,10 +685,16 @@ void Renderer::draw_orbit(UINT width, UINT height, double seconds) {
         context_->PSSetShader(ps, nullptr, 0);
         context_->Draw(n, 0);
     };
-    overlay(sky_vs_.Get(), sky_ps_.Get(), D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, 3);
+    if (o.sky > 0.f || o.hero > 0.f) overlay(sky_vs_.Get(), sky_ps_.Get(), D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, 3);
     for (const auto& b : o.bodies)
         if (!b.front)
             if (const PlanetSpec* spec = find_planet(b.id)) draw_planet(*spec, b.x, b.y, b.r, width, height, seconds, b.dim);
+    if (!hole) {
+        for (const auto& b : o.bodies)
+            if (b.front)
+                if (const PlanetSpec* spec = find_planet(b.id)) draw_planet(*spec, b.x, b.y, b.r, width, height, seconds, b.dim);
+        return;
+    }
     // the hole: a square round it (its disc reaches about 5 shadows out)
     const float reach = o.shadow * 5.4f;
     const float cx = o.hole_x / w * 2.f - 1.f, cy = 1.f - o.hole_y / h * 2.f;

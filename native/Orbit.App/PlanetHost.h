@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -16,6 +17,7 @@
 
 #include "orbit/render/orbit_view.h"
 #include "orbit/render/placement.h"
+#include "orbit/render/scene.h"
 
 namespace orbit::render {
 class Renderer;   // (kept out of this header: Direct3D's headers clash with WinUI's names in XAML code)
@@ -52,6 +54,16 @@ public:
         int focus = -1;      // the planet it grows for
     };
     OrbitFrame orbit_frame() const;
+
+    // The welcome film: while set, the render thread asks the script for the whole scene every
+    // frame (target pixels; its `clock` also turns the planets) instead of drawing a page's planet
+    // or the Orbit view. The script runs on the render thread. With Windows animations off it is
+    // asked again only after redraw().
+    using Script = std::function<orbit::render::OrbitScene(UINT width, UINT height, float scale)>;
+    void set_script(Script script);                         // UI thread (nullptr: back to normal)
+    void redraw();                                          // any thread
+    // How far the planet has turned (the seconds it was last drawn at; it carries on from there).
+    double spin() const { return spin_.load(); }
     std::wstring error() const;                             // why drawing stopped, if it did
 
 private:
@@ -83,6 +95,8 @@ private:
     int orbit_hover_ = -1;
     std::array<float, orbit::render::kOrbitBodies> orbit_health_{-1, -1, -1, -1, -1, -1};
     OrbitFrame orbit_frame_;
+    std::shared_ptr<Script> script_;
+    std::atomic<double> spin_{0.0};
 
     winrt::event_token size_token_{}, scale_token_{};
     winrt::Microsoft::UI::Dispatching::DispatcherQueue queue_{nullptr};

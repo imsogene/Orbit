@@ -5,12 +5,14 @@
 
 #include <winrt/Microsoft.UI.Input.h>
 #include <winrt/Microsoft.UI.Text.h>
+#include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
 
 #include <algorithm>
 #include <cmath>
 #include <format>
 
+#include "IconMotion.h"
 #include "ShellData.h"
 
 using namespace winrt;
@@ -34,7 +36,8 @@ Windows::UI::Color tone(float h) {   // the page is always dark here: Windows' d
 
 }  // namespace
 
-OrbitView::OrbitView(std::function<void(int)> open) : open_(std::move(open)) {
+OrbitView::OrbitView(std::function<void(int)> open, std::function<void()> replay)
+    : open_(std::move(open)), replay_(std::move(replay)) {
     root_ = Controls::Grid();
     root_.Background(Media::SolidColorBrush(Windows::UI::Color{0, 0, 0, 0}));   // (takes the pointer)
     canvas_ = Controls::Canvas();
@@ -47,6 +50,26 @@ OrbitView::OrbitView(std::function<void(int)> open) : open_(std::move(open)) {
 </StackPanel>)",
                                kNs));
     root_.Children().Append(header_);
+    {
+        // the welcome film again: a small play button in the corner
+        Controls::Button again;
+        again.HorizontalAlignment(HorizontalAlignment::Right);
+        again.VerticalAlignment(VerticalAlignment::Top);
+        again.Margin({0, 22, 22, 0});
+        again.Padding({9, 9, 9, 9});
+        if (auto st = Application::Current().Resources().TryLookup(box_value(L"SubtleButtonStyle"))) again.Style(st.as<Style>());
+        Controls::FontIcon play;
+        play.Glyph(L"\xE768");   // (Play)
+        play.FontSize(15);
+        again.Content(play);
+        Controls::ToolTipService::SetToolTip(again, box_value(L"Watch the welcome film again"));
+        Automation::AutomationProperties::SetName(again, L"Watch the welcome film again");
+        motion::on_hover(again, play, motion::Kind::Pop);
+        again.Click([this](auto&&, auto&&) {
+            if (replay_) replay_();
+        });
+        root_.Children().Append(again);
+    }
     for (int i = 0; i < R::kOrbitBodies; ++i) {
         names_[i] = load(std::format(L"<TextBlock {} FontFamily='Cascadia Mono, Consolas' FontSize='11' FontWeight='SemiBold' "
                                      L"CharacterSpacing='60' Foreground='{{ThemeResource TextFillColorSecondaryBrush}}'/>",

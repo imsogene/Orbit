@@ -202,3 +202,12 @@ TEST(parity_str_and_dumps) {
         d.check(got == c["expected"].get<std::string>(), c["json"].get<std::string>(), c["expected"].get<std::string>(), got);
     }
 }
+
+// C++ only: the PC the welcome film was shown on is kept (a short string), anything else is dropped.
+TEST(settings_keep_welcome_pc) {
+    const double now = 1.8e9;
+    const Json kept = orbit::sanitize_settings(R"({"welcome_pc": "8f1c2a7e-1234-4cde-9abc-0123456789ab"})", now);
+    CHECK(kept.contains("welcome_pc") && kept["welcome_pc"] == "8f1c2a7e-1234-4cde-9abc-0123456789ab");
+    CHECK(!orbit::sanitize_settings(R"({"welcome_pc": 5})", now).contains("welcome_pc"));
+    CHECK(!orbit::sanitize_settings("{\"welcome_pc\": \"" + std::string(65, 'x') + "\"}", now).contains("welcome_pc"));
+}

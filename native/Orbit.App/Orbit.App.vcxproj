@@ -100,6 +100,7 @@
     <ClInclude Include="OrbitView.h" />
     <ClInclude Include="BackgroundRun.h" />
     <ClInclude Include="IconMotion.h" />
+    <ClInclude Include="Welcome.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
@@ -131,6 +132,7 @@
     <ClCompile Include="OrbitView.cpp" />
     <ClCompile Include="BackgroundRun.cpp" />
     <ClCompile Include="IconMotion.cpp" />
+    <ClCompile Include="Welcome.cpp" />
     <ClCompile Include="SettingsExtras.cpp" />
     <ClCompile Include="ShutdownStage.cpp" />
     <ClCompile Include="AppMessageWindow.cpp" />

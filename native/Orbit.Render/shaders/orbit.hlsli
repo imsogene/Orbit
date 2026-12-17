@@ -6,6 +6,10 @@ cbuffer OrbitConstants : register(b2)
     float4 Hole;    // xy: the hole's centre (px), z: its shadow's radius (px), w: the disc's tilt on screen (radians)
     float4 Clock;   // x: the disc's and stars' time (s), y: star cell size (px), z: the view's slope over the disc (radians), w: march steps
     float4 Page;    // rgb: the page colour (linear), w: pixels per layout unit (DPI)
+    // The welcome film's sky (the Orbit view leaves Fx at 1, 0, 0, 0 and the rest at 0):
+    float4 Fx;      // x: the sky's brightness (0..1), yz: how far the view has panned (px), w: the warp (0: none)
+    float4 Warp;    // xy: the point the stars stream away from (px)
+    float4 Hero;    // xy: a lone star (px), z: its flare (0..1), w: its brightness (0: none)
 };
 
 static const float SHADOW_B = 2.598076;   // the shadow's edge: impact parameter 3*sqrt(3)/2 (Schwarzschild radii)

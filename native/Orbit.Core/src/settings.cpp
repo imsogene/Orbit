@@ -259,6 +259,9 @@ Json sanitize_settings(std::string_view bytes, double now) {
         const Json& v = get(saved, k);
         if (v.is_string() && py::length(v.get_ref<const std::string&>()) <= 20) data[k] = v;
     }
+    // (C++ only: the PC the welcome film was shown on, by its Windows machine ID)
+    if (const Json& w = get(saved, "welcome_pc"); w.is_string() && py::length(w.get_ref<const std::string&>()) <= 64)
+        data["welcome_pc"] = w;
     const Json& set_at = get(saved, "shutdown_set_at");
     if (data.contains("shutdown_at") && finite(set_at)) data["shutdown_set_at"] = num(set_at);
     for (const char* k : {"junk_drives", "clean_protected", "registry_ignore"}) {

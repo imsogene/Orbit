@@ -192,6 +192,17 @@ void PlanetHost::set_orbit_health(const std::array<float, orbit::render::kOrbitB
     orbit_health_ = h;
 }
 
+void PlanetHost::set_script(Script script) {
+    std::lock_guard lock(mutex_);
+    script_ = script ? std::make_shared<Script>(std::move(script)) : nullptr;
+    changed_ = true;
+}
+
+void PlanetHost::redraw() {
+    std::lock_guard lock(mutex_);
+    changed_ = true;
+}
+
 PlanetHost::OrbitFrame PlanetHost::orbit_frame() const {
     std::lock_guard lock(mutex_);
     return orbit_frame_;
@@ -232,7 +243,7 @@ void PlanetHost::loop(std::stop_token stop) {
     // the Orbit view's animation (BlackHoleWelcome._tick)
     float orbit_angle = 0.4f, orbit_clock = 0.f, orbit_go = 1.f, zoom = 0.f, zoom_v = 0.f;
     int focus = -1;
-    bool orbit_was_on = false, drew_settled = false;
+    bool orbit_was_on = false, drew_settled = false, script_was_on = false;
     auto orbit_last = clock::now();
 
     try {
@@ -250,8 +261,10 @@ void PlanetHost::loop(std::stop_token stop) {
             int hover;
             std::array<float, orbit::render::kOrbitBodies> health;
             float bg[3];
+            std::shared_ptr<Script> script;
             {
                 std::lock_guard lock(mutex_);
+                script = script_;
                 orbit_on = orbit_on_;
                 hover = orbit_hover_;
                 health = orbit_health_;
@@ -307,9 +320,26 @@ void PlanetHost::loop(std::stop_token stop) {
                 renderer_->set_background(shown_bg[0], shown_bg[1], shown_bg[2]);
             }
             last_frame = now;
-            // The Orbit view: move everything on, and tell the renderer where it all is.
+            // The welcome film: the script says where everything is.
             bool orbit_idle = false;
-            if (orbit_on) {
+            float script_clock = 0.f;
+            if (script) {
+                auto sc = (*script)(w, h, sx);
+                sc.on = true;
+                sc.px_per_unit = sx;
+                script_clock = sc.clock;
+                renderer_->set_orbit(std::move(sc));
+                script_was_on = true;
+            } else if (script_was_on) {
+                renderer_->set_orbit({});
+                script_was_on = false;
+                orbit_was_on = false;
+                changed = true;
+            }
+            // The Orbit view: move everything on, and tell the renderer where it all is.
+            if (script) {
+                // (the film owns the renderer's scene)
+            } else if (orbit_on) {
                 const float dt = orbit_was_on ? static_cast<float>((std::min)(0.06, std::chrono::duration<double>(now - orbit_last).count())) : 0.f;
                 orbit_last = now;
                 const bool paused = hover >= 0;
@@ -361,7 +391,7 @@ void PlanetHost::loop(std::stop_token stop) {
                 orbit_frame_.on = false;
                 changed = true;
             }
-            orbit_was_on = orbit_on;
+            if (!script) orbit_was_on = orbit_on;
             if (orbit_idle) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(16));
                 continue;
@@ -385,9 +415,11 @@ void PlanetHost::loop(std::stop_token stop) {
                 shown_planet = planet;
             }
             renderer_->set_placement(placement);
-            const double seconds = orbit_on ? (still ? 0.0 : static_cast<double>(orbit_clock))
+            const double seconds = script ? static_cast<double>(script_clock)
+                                 : orbit_on ? (still ? 0.0 : static_cast<double>(orbit_clock))
                                             : still ? 0.0 : std::chrono::duration<double>(now - start).count() - paused_for;
             renderer_->render(seconds);
+            spin_.store(seconds);
             waited = false;
 #ifndef NDEBUG
             if (fake_loss_at >= 0 && !faked && std::chrono::duration<double>(clock::now() - first_start).count() >= fake_loss_at) {

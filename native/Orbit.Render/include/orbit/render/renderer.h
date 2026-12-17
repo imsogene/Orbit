@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "orbit/render/placement.h"
+#include "orbit/render/scene.h"
 #include "orbit/render/planets.h"
 
 namespace orbit::render {
@@ -54,22 +55,9 @@ public:
     void set_background(float r, float g, float b) { background_ = {r, g, b, 1.f}; }
     void set_transparent_background() { background_ = {0.f, 0.f, 0.f, 0.f}; }
 
-    // The Orbit view: the black hole with the sections' planets round it, instead of one planet
-    // (while `on`). Positions are target pixels; bodies are drawn in the order given (furthest first),
-    // those not `front` before the hole and the rest after it.
-    struct OrbitDraw {
-        std::wstring id;
-        float x = 0, y = 0, r = 0;
-        float dim = 0;        // how far it fades towards the page (0..1)
-        bool front = false;   // in front of the hole
-    };
-    struct OrbitScene {
-        bool on = false;
-        float hole_x = 0, hole_y = 0, shadow = 0, tilt = 0;
-        float clock = 0;          // the disc's and stars' time (s)
-        float px_per_unit = 1;    // target pixels per layout pixel (DPI)
-        std::vector<OrbitDraw> bodies;
-    };
+    // The Orbit view or the welcome film (see orbit/render/scene.h), instead of one planet.
+    using OrbitDraw = orbit::render::OrbitDraw;
+    using OrbitScene = orbit::render::OrbitScene;
     void set_orbit(OrbitScene scene) { orbit_ = std::move(scene); }
 
     // Draws the planet as it is `seconds` into its spin, to the swap chain, and presents (vsync).

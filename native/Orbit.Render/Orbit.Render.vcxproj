@@ -50,6 +50,7 @@
     <ClInclude Include="include\orbit\render\planets.h" />
     <ClInclude Include="include\orbit\render\renderer.h" />
     <ClInclude Include="include\orbit\render\orbit_view.h" />
+    <ClInclude Include="include\orbit\render\scene.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\planets.cpp" />

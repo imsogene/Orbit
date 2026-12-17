@@ -127,6 +127,7 @@ namespace winrt::Orbit::implementation
         {
             if (m_healthTimer) m_healthTimer.Stop();
             if (m_orbit) m_orbit->set_active(false);
+            m_welcome.reset();
             m_status.reset();
             m_planets.reset();
             m_messages.reset();
@@ -240,6 +241,14 @@ namespace winrt::Orbit::implementation
         std::wstring title = std::wstring(::orbit::kAppName) + L" " + std::wstring(::orbit::kAppVersion);
         AboutTitle().Text(title);
         AboutTagline().Text(hstring(::orbit::app::kAboutTagline));
+        {
+            Controls::HyperlinkButton again;
+            again.Content(box_value(L"Watch the welcome film again"));
+            again.Padding(ThicknessHelper::FromLengths(0, 2, 0, 2));
+            Controls::ToolTipService::SetToolTip(again, box_value(L"The tour of Orbit's planets, ending on Clean"));
+            again.Click([this](auto&&, auto&&) { StartWelcome(); });
+            AboutList().Children().Append(again);
+        }
         for (const auto& p : ::orbit::app::kAboutPlanets)
         {
             Controls::Grid row;
@@ -309,6 +318,15 @@ namespace winrt::Orbit::implementation
         UpdatePlacement();
         UpdatePlanetVisibility();
         FadeInPlanet();
+        {
+            // The welcome film, the first time Orbit opens on this PC.
+            bool force = false;
+#ifndef NDEBUG
+            // Tests: ORBIT_TEST_WELCOME=1 plays it whatever the settings say.
+            force = ::GetEnvironmentVariableW(L"ORBIT_TEST_WELCOME", nullptr, 0) > 0;
+#endif
+            if (force || ::orbit::app::welcome_due(m_settings)) StartWelcome();
+        }
 #ifndef NDEBUG
         // Tests: ORBIT_TEST_INTRO=<note> opens Clean > Cleanup two seconds in and plays what follows a
         // clean, with that note (nothing is cleaned).
@@ -560,7 +578,7 @@ namespace winrt::Orbit::implementation
 
     void MainWindow::BuildOrbit()
     {
-        m_orbit = std::make_unique<::orbit::app::OrbitView>([this](int section) { ShowSection(section); });
+        m_orbit = std::make_unique<::orbit::app::OrbitView>([this](int section) { ShowSection(section); }, [this] { StartWelcome(); });
         auto root = m_orbit->root();
         root.Visibility(Visibility::Collapsed);
         ContentRoot().Children().InsertAt(1, root);   // (over the planet panel, under the pages)
@@ -851,6 +869,7 @@ namespace winrt::Orbit::implementation
             PageText().HorizontalAlignment(HorizontalAlignment::Center);
         }
         p = StagePlacement(p, w, h);   // (the Shutdown page's Moon, on its stage)
+        m_placement = p;
         if (m_planets) m_planets->set_placement(p);
     }
 
@@ -860,7 +879,7 @@ namespace winrt::Orbit::implementation
         // sits in its card, and rests while that card is scrolled partly out of view)
         const bool status = OnStatusPage();
         if (m_status) m_status->set_active(m_windowVisible && status);
-        const bool show = m_windowVisible &&
+        const bool show = m_windowVisible && !m_welcomeHides &&
                           (m_section == kOrbitSection ||
                            (m_section >= 0 && ResultsView().Visibility() != Visibility::Visible &&
                             (!status || (m_status && m_status->sun(ContentRoot())))));
@@ -897,12 +916,13 @@ namespace winrt::Orbit::implementation
         }
     }
 
-    void MainWindow::PlayIntro()
+    void MainWindow::PlayIntro(bool keepPlanet)
     {
         EndIntro();
         const std::wstring poem(PagePoem().Text());
         if (!AnimationsOn() || poem.empty()) return;
         m_introOn = true;
+        m_introKeepPlanet = keepPlanet;
         m_introPage = m_page;
         m_introStart = std::chrono::steady_clock::now();
         m_introRest = false;
@@ -944,7 +964,7 @@ namespace winrt::Orbit::implementation
         for (UIElement e : { PageHero().as<UIElement>(), PageHint().as<UIElement>(), PageNote().as<UIElement>(),
                              StartButton().as<UIElement>(), OptionsLink().as<UIElement>() })
             e.Opacity(0.0);
-        PlanetPanel().Opacity(0.0);
+        if (!keepPlanet) PlanetPanel().Opacity(0.0);
         m_introToken = Media::CompositionTarget::Rendering([this](auto&&, auto&&) { IntroTick(); });
     }
 
@@ -971,7 +991,7 @@ namespace winrt::Orbit::implementation
             if (!m_introRest)
             {
                 m_introRest = true;
-                FadeInPlanet();
+                if (!m_introKeepPlanet) FadeInPlanet();
             }
             const double k = smooth((e - restAt) / kIntroRestS);
             for (UIElement el : { PageHero().as<UIElement>(), PageHint().as<UIElement>(), StartButton().as<UIElement>(), OptionsLink().as<UIElement>() })
@@ -1083,7 +1103,8 @@ namespace winrt::Orbit::implementation
         m_noteShine = nullptr;
         m_noteBrush = nullptr;
         if (!m_noteText.empty() && m_introPage == m_page) PageNote().Text(hstring(m_noteText));
-        if (!m_introRest) FadeInPlanet();
+        if (!m_introRest && !m_introKeepPlanet) FadeInPlanet();
+        m_introKeepPlanet = false;
         m_introPage = SIZE_MAX;
     }
 
@@ -1113,6 +1134,88 @@ namespace winrt::Orbit::implementation
         m_fade.Children().Append(fade);
         m_fade.Completed([this](auto&&, auto&&) { m_fade = nullptr; });
         m_fade.Begin();
+    }
+
+    // ---- the welcome film ------------------------------------------------------------------
+
+    void MainWindow::StartWelcome()
+    {
+        if (m_welcome || !m_planets) return;
+        CloseAbout();
+        EndIntro();
+        // Clean > Cleanup waits under the film, its planet resting until Earth lands on it.
+        m_lastPage[0] = 0;
+        ShowSection(0);
+        m_welcomeHides = true;
+        UpdatePlanetVisibility();
+        wchar_t exe[MAX_PATH]{};
+        ::GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        ::orbit::app::WelcomeFilm::Hooks hooks;
+        hooks.landing = [this]
+        {
+            UpdatePlacement();
+            const double w = PlanetPanel().ActualWidth(), h = PlanetPanel().ActualHeight();
+            const auto at = PlanetPanel().TransformToVisual(Root()).TransformPoint({ 0, 0 });
+            return ::orbit::app::WelcomeFilm::Landing{ at.X + m_placement.center_x * w, at.Y + m_placement.center_y * h,
+                                                       m_placement.radius * (std::min)(w, h) };
+        };
+        hooks.tint = [this]
+        {
+            const bool dark = Root().ActualTheme() == ElementTheme::Dark;
+            const auto c = dark ? kSections[0].dark : kSections[0].light;
+            return std::array<std::uint8_t, 3>{ c.r, c.g, c.b };
+        };
+        hooks.spin = [this] { return m_planets ? m_planets->spin() : -1.0; };
+        hooks.on_land = [this]
+        {
+            // seen on this PC: not again (About can play it again)
+            m_settings["welcome_pc"] = ::orbit::app::machine_id();
+            SaveSettings();
+            m_welcomeHides = false;
+            if (m_fade)
+            {
+                m_fade.Stop();
+                m_fade = nullptr;
+            }
+            PlanetPanel().Opacity(1.0);   // (Earth is already where the film put it: no fade)
+            UpdatePlanetVisibility();
+            if (m_section == 0 && m_page == 0 && ResultsView().Visibility() != Visibility::Visible) PlayIntro(true);
+        };
+        hooks.on_done = [this]
+        {
+            m_dispatcher.TryEnqueue([this]
+            {
+                m_welcome.reset();
+                ContentRoot().Focus(FocusState::Programmatic);
+            });
+        };
+        try
+        {
+            m_welcome = std::make_unique<::orbit::app::WelcomeFilm>(Root(), std::filesystem::path(exe).parent_path() / L"Assets" / L"Maps",
+                                                                     std::move(hooks));
+        }
+        catch (...)
+        {
+            m_welcome.reset();
+            m_welcomeHides = false;
+            UpdatePlanetVisibility();
+            return;
+        }
+#ifndef NDEBUG
+        // Tests: ORBIT_TEST_WELCOME_AT=<seconds> stops the film at that moment (to look at it);
+        // ORBIT_TEST_WELCOME_SKIP=<seconds> presses Skip that long after it starts.
+        wchar_t v[32]{};
+        if (::GetEnvironmentVariableW(L"ORBIT_TEST_WELCOME_AT", v, 32)) m_welcome->hold(_wtof(v));
+        if (::GetEnvironmentVariableW(L"ORBIT_TEST_WELCOME_SKIP", v, 32))
+        {
+            auto timer = m_dispatcher.CreateTimer();
+            timer.Interval(std::chrono::milliseconds(static_cast<int>(_wtof(v) * 1000)));
+            timer.IsRepeating(false);
+            timer.Tick([this](auto&&, auto&&) { if (m_welcome) m_welcome->skip(); });
+            timer.Start();
+            m_testTimer = timer;
+        }
+#endif
     }
 
     // ---- search (Ctrl+K) ------------------------------------------------------------------
@@ -1218,7 +1321,12 @@ namespace winrt::Orbit::implementation
 
     void MainWindow::Escape_Invoked(Input::KeyboardAccelerator const&, Input::KeyboardAcceleratorInvokedEventArgs const& e)
     {
-        if (AboutOverlay().Visibility() == Visibility::Visible)
+        if (m_welcome)
+        {
+            m_welcome->skip();
+            e.Handled(true);
+        }
+        else if (AboutOverlay().Visibility() == Visibility::Visible)
         {
             CloseAbout();
             e.Handled(true);
