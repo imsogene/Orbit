@@ -199,6 +199,14 @@ TEST(render_orbit_view) {
     sc.shadow = L.shadow;
     sc.tilt = orbit::render::kOrbitTilt;
     sc.clock = 2.f;
+    {   // ORBIT_RENDER_CLOCK=<seconds> draws another moment (to look at the twinkle and glints)
+        wchar_t* v = nullptr;
+        size_t n = 0;
+        if (_wdupenv_s(&v, &n, L"ORBIT_RENDER_CLOCK") == 0 && v) {
+            sc.clock = static_cast<float>(_wtof(v));
+            free(v);
+        }
+    }
     std::vector<int> order(orbit::render::kOrbitBodies);
     for (int i = 0; i < orbit::render::kOrbitBodies; ++i) order[i] = i;
     std::sort(order.begin(), order.end(), [&](int a, int b) { return L.bodies[a].depth < L.bodies[b].depth; });

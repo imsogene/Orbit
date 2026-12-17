@@ -4,6 +4,7 @@
 // out and handles input. Pauses while the window is minimised or hidden; with Windows animations
 // turned off it draws one still frame whenever something changes.
 #include <array>
+#include <chrono>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -11,6 +12,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "orbit/render/orbit_view.h"
 #include "orbit/render/placement.h"
@@ -55,8 +57,14 @@ public:
 private:
     void update_size();                                     // UI thread
     void loop(std::stop_token stop);                        // render thread
+    // When the graphics device is lost (a driver reset or update, the GPU removed), the render
+    // thread stops and asks the UI thread to make a new renderer and swap chain and start again
+    // with the same planet, placement and colours. A few tries, a second or two apart.
+    void recover();                                         // UI thread
+    void start_renderer();                                  // UI thread: renderer_, swap chain, thread
 
     winrt::Microsoft::UI::Xaml::Controls::SwapChainPanel panel_{nullptr};
+    std::filesystem::path maps_;
     std::unique_ptr<orbit::render::Renderer> renderer_;
     bool software_ = false;
 
@@ -77,6 +85,11 @@ private:
     OrbitFrame orbit_frame_;
 
     winrt::event_token size_token_{}, scale_token_{};
+    winrt::Microsoft::UI::Dispatching::DispatcherQueue queue_{nullptr};
+    winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer retry_{nullptr};
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);   // (for work queued to the UI thread)
+    int tries_ = 0;                                         // failed tries since the device was lost
+    std::vector<std::chrono::steady_clock::time_point> losses_;   // recent losses (stop after many)
     std::jthread thread_;
 };
 

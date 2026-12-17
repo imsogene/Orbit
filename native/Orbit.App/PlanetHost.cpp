@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <atomic>
 #include <exception>
 
 namespace orbit::app {
@@ -26,29 +27,18 @@ bool animations_on() {
 
 }  // namespace
 
-PlanetHost::PlanetHost(SwapChainPanel const& panel, std::filesystem::path maps) : panel_(panel) {
-    renderer_ = std::make_unique<orbit::render::Renderer>(std::move(maps));
-    software_ = renderer_->software();
-    planet_ = std::wstring(renderer_->planet().id);
-
-    const float sx = panel_.CompositionScaleX() > 0 ? panel_.CompositionScaleX() : 1.f;
-    const float sy = panel_.CompositionScaleY() > 0 ? panel_.CompositionScaleY() : 1.f;
-    const auto w = static_cast<UINT>((std::max)(1.0, std::ceil(panel_.ActualWidth() * sx)));
-    const auto h = static_cast<UINT>((std::max)(1.0, std::ceil(panel_.ActualHeight() * sy)));
-    auto chain = renderer_->create_swap_chain(w, h);
-    renderer_->set_composition_scale(sx, sy);
-    width_ = w;
-    height_ = h;
-    scale_x_ = sx;
-    scale_y_ = sy;
-    winrt::check_hresult(panel_.as<ISwapChainPanelNative>()->SetSwapChain(chain.Get()));
-
+PlanetHost::PlanetHost(SwapChainPanel const& panel, std::filesystem::path maps) : panel_(panel), maps_(std::move(maps)) {
+    queue_ = panel_.DispatcherQueue();
+    start_renderer();
     size_token_ = panel_.SizeChanged([this](auto&&, auto&&) { update_size(); });
     scale_token_ = panel_.CompositionScaleChanged([this](auto&&, auto&&) { update_size(); });
-    thread_ = std::jthread([this](std::stop_token st) { loop(st); });
 }
 
 PlanetHost::~PlanetHost() {
+    alive_.reset();   // (work already queued to the UI thread now does nothing)
+    if (retry_) {
+        retry_.Stop();
+    }
     if (panel_) {
         panel_.SizeChanged(size_token_);
         panel_.CompositionScaleChanged(scale_token_);
@@ -61,6 +51,86 @@ PlanetHost::~PlanetHost() {
         panel_.as<ISwapChainPanelNative>()->SetSwapChain(nullptr);
     }
     renderer_.reset();
+}
+
+void PlanetHost::start_renderer() {
+    auto renderer = std::make_unique<orbit::render::Renderer>(maps_);
+    const float sx = panel_.CompositionScaleX() > 0 ? panel_.CompositionScaleX() : 1.f;
+    const float sy = panel_.CompositionScaleY() > 0 ? panel_.CompositionScaleY() : 1.f;
+    const auto w = static_cast<UINT>((std::max)(1.0, std::ceil(panel_.ActualWidth() * sx)));
+    const auto h = static_cast<UINT>((std::max)(1.0, std::ceil(panel_.ActualHeight() * sy)));
+    auto chain = renderer->create_swap_chain(w, h);
+    renderer->set_composition_scale(sx, sy);
+    winrt::check_hresult(panel_.as<ISwapChainPanelNative>()->SetSwapChain(chain.Get()));
+    renderer_ = std::move(renderer);
+    software_ = renderer_->software();
+    {
+        std::lock_guard lock(mutex_);
+        width_ = w;
+        height_ = h;
+        scale_x_ = sx;
+        scale_y_ = sy;
+        changed_ = true;
+    }
+    thread_ = std::jthread([this](std::stop_token st) { loop(st); });
+}
+
+void PlanetHost::recover() {
+    using clock = std::chrono::steady_clock;
+    if (retry_) {
+        retry_.Stop();
+    }
+    thread_.request_stop();
+    if (thread_.joinable()) {
+        thread_.join();
+    }
+    if (renderer_) {
+        panel_.as<ISwapChainPanelNative>()->SetSwapChain(nullptr);
+        renderer_.reset();
+    }
+    auto give_up = [&](std::wstring why) {
+        std::lock_guard lock(mutex_);
+        error_ = std::move(why);
+        ::OutputDebugStringW((L"Orbit: planet rendering stopped: " + error_ + L"\n").c_str());
+    };
+    if (tries_ == 0) {
+        // A device that keeps going (a failing GPU) isn't chased for ever: 5 losses in a minute.
+        const auto now = clock::now();
+        std::erase_if(losses_, [&](auto t) { return now - t > std::chrono::minutes(1); });
+        losses_.push_back(now);
+        if (losses_.size() > 5) {
+            give_up(L"The graphics device keeps being lost");
+            return;
+        }
+    }
+    std::wstring failed;
+    try {
+        start_renderer();
+        tries_ = 0;
+        std::lock_guard lock(mutex_);
+        error_.clear();
+        ::OutputDebugStringW(L"Orbit: the graphics device was lost; planet rendering restarted\n");
+        return;
+    } catch (const std::exception& e) {
+        failed = winrt::to_hstring(e.what()).c_str();
+    } catch (const winrt::hresult_error& e) {
+        failed = e.message().c_str();
+    }
+    renderer_.reset();
+    // Straight after a driver reset or update the new device can fail for a moment: try again.
+    if (++tries_ >= 10) {
+        give_up(failed);
+        return;
+    }
+    if (!retry_) {
+        retry_ = queue_.CreateTimer();
+        retry_.IsRepeating(false);
+        retry_.Tick([alive = std::weak_ptr<bool>(alive_), this](auto&&, auto&&) {
+            if (alive.lock()) recover();
+        });
+    }
+    retry_.Interval(std::chrono::milliseconds(1500));
+    retry_.Start();
 }
 
 void PlanetHost::update_size() {
@@ -137,6 +207,17 @@ void PlanetHost::loop(std::stop_token stop) {
     const HRESULT co = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     using clock = std::chrono::steady_clock;
     const auto start = clock::now();
+    bool lost = false;                    // the graphics device went (or, in tests, is said to have)
+#ifndef NDEBUG
+    // Tests: ORBIT_TEST_GPU_LOSS=<seconds> acts as if the device were lost that long after the
+    // first renderer starts, once per run.
+    static const double fake_loss_at = [] {
+        wchar_t v[32]{};
+        return ::GetEnvironmentVariableW(L"ORBIT_TEST_GPU_LOSS", v, 32) ? _wtof(v) : -1.0;
+    }();
+    static const auto first_start = clock::now();
+    static std::atomic<bool> faked{false};
+#endif
     double paused_for = 0.0;              // seconds spent hidden (the spin carries on where it was)
     auto paused_at = clock::time_point{};
     bool waited = false;                  // has the swap chain's waitable been consumed since the last present?
@@ -308,6 +389,13 @@ void PlanetHost::loop(std::stop_token stop) {
                                             : still ? 0.0 : std::chrono::duration<double>(now - start).count() - paused_for;
             renderer_->render(seconds);
             waited = false;
+#ifndef NDEBUG
+            if (fake_loss_at >= 0 && !faked && std::chrono::duration<double>(clock::now() - first_start).count() >= fake_loss_at) {
+                faked = true;
+                lost = true;
+                throw std::runtime_error("The graphics device was removed (test)");
+            }
+#endif
         }
     } catch (const std::exception& e) {
         std::lock_guard lock(mutex_);
@@ -317,6 +405,12 @@ void PlanetHost::loop(std::stop_token stop) {
         std::lock_guard lock(mutex_);
         error_ = e.message().c_str();
         ::OutputDebugStringW((L"Orbit: planet rendering stopped: " + error_ + L"\n").c_str());
+    }
+    if (!stop.stop_requested() && (lost || renderer_->device_lost())) {
+        // Start again with a new device, on the UI thread (it owns the panel).
+        queue_.TryEnqueue([alive = std::weak_ptr<bool>(alive_), this] {
+            if (alive.lock()) recover();
+        });
     }
     if (SUCCEEDED(co)) {
         ::CoUninitialize();

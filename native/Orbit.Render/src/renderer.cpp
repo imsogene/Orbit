@@ -496,7 +496,7 @@ void Renderer::draw_scene(ID3D11RenderTargetView* target, UINT width, UINT heigh
         // the Python app).
         const float ring_scale = planet_->ringed ? 0.6f : 1.f;
         const float radius_px = (std::max)(1.f, placement_.radius * ring_scale * (std::min)(w, h));
-        draw_planet(*planet_, placement_.center_x * w, placement_.center_y * h, radius_px, width, height, seconds, 0.f);
+        draw_planet(*planet_, placement_.center_x * w, placement_.center_y * h, radius_px, width, height, seconds, placement_.dim);
     }
 
     // --- resolve, then to the 8-bit target ---

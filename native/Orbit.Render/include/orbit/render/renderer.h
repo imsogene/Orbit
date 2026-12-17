@@ -33,6 +33,9 @@ public:
     Renderer& operator=(const Renderer&) = delete;
 
     bool software() const { return software_; }   // running on WARP (no usable GPU)
+    // The graphics device has gone (the driver was reset, updated or crashed, or the GPU was
+    // removed). Nothing more can be drawn with this renderer: make a new one.
+    bool device_lost() const { return device_ && device_->GetDeviceRemovedReason() != S_OK; }
     ID3D11Device* device() const { return device_.Get(); }
 
     // A flip-model swap chain for SwapChainPanel::SetSwapChain (premultiplied alpha, frame latency 1,

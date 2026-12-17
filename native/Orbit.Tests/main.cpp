@@ -1,3 +1,7 @@
+#include <windows.h>
+
+#include <string>
+
 #include "test.h"
 
 int run_tool_mode(int argc, wchar_t** argv, bool& handled);
@@ -7,8 +11,12 @@ int wmain(int argc, wchar_t** argv) {
     const int tool = run_tool_mode(argc, argv, handled);
     if (handled) return tool;
 
+    // ORBIT_TEST_ONLY=<name part>: run only the tests whose names contain it
+    char only[128]{};
+    const bool some = ::GetEnvironmentVariableA("ORBIT_TEST_ONLY", only, sizeof only) > 0;
     int ran = 0;
     for (auto& t : orbit_test::registry()) {
+        if (some && std::string(t.name).find(only) == std::string::npos) continue;
         const int before = orbit_test::failures();
         try {
             t.body();

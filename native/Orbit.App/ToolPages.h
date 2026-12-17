@@ -59,6 +59,12 @@ struct Choice {
     int preselected = 0;
 };
 
+// A number shown in a tile above the results ("0 updates", "2 need a look").
+struct Tile {
+    std::wstring value, label, tip;
+    int tone = 0;   // 0 plain, 1 all good (green), 2 needs a look (amber), 3 something to do (accent)
+};
+
 struct Confirm {
     std::wstring title, body, primary;
 };
@@ -118,6 +124,11 @@ public:
         return L"Look for what can go. Scanning only reads; nothing changes until you choose";
     }
     virtual std::shared_ptr<Icons> icons() const { return nullptr; }
+    // A summary above the results (none: no tiles), and tabs that show different parts of them.
+    virtual std::vector<Tile> tiles() const { return {}; }
+    virtual std::vector<std::pair<std::wstring, std::string>> views() const { return {}; }   // (label, key)
+    virtual std::string view() const { return {}; }
+    virtual void set_view(const std::string&) {}
     // What a finished scan leaves for the health score and the Orbit view (the Python app's
     // dash_record): [(key, {updates, items, err, ...})]; failed: the scan itself failed.
     virtual std::vector<std::pair<std::string, Json>> dash(bool /*failed*/) const { return {}; }

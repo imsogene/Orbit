@@ -5,6 +5,8 @@
 #include "ToolPages.h"
 
 #include <algorithm>
+#include <functional>
+#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
@@ -71,6 +73,73 @@ void load_icon(Icons& icons, std::int64_t key, const Json& src) {
     if (px.empty()) return;
     std::lock_guard g(icons.lock);
     icons.pixels[key] = {48, std::move(px)};
+}
+
+// Windows' plain program icon, for rows whose program has none of its own (so the list lines up).
+constexpr std::int64_t kPlainIcon = (std::numeric_limits<std::int64_t>::max)();
+void load_plain_icon(Icons& icons) {
+    wchar_t sys[MAX_PATH]{};
+    ::GetSystemDirectoryW(sys, MAX_PATH);
+    load_icon(icons, kPlainIcon, Json{{"path", utf8(std::wstring(sys) + L"\\shell32.dll")}, {"index", 2}});
+}
+bool has_icon(const std::shared_ptr<Icons>& icons, std::int64_t key) {
+    std::lock_guard g(icons->lock);
+    return icons->pixels.count(key) > 0;
+}
+
+// An update row's picture, keyed by the program it's for (its name and id), so every list that
+// shows that program finds it.
+std::int64_t update_icon_key(const Json& r) {
+    const auto h = std::hash<std::string>{}(S(r, "name") + "|" + S(r, "id"));
+    return static_cast<std::int64_t>(h & 0x3FFFFFFFFFFFFFFFull) | 1;
+}
+// Where a runtime row says its program is: "Location: C:\...\python.exe. ..." or "Installed at: ...".
+std::wstring runtime_exe(const Json& r) {
+    std::wstring note = WS(r, "note");
+    size_t at = note.find(L"Location: ");
+    size_t skip = 10;
+    if (at == std::wstring::npos) {
+        at = note.find(L"Installed at: ");
+        skip = 14;
+    }
+    if (at == std::wstring::npos) return {};
+    std::wstring path = note.substr(at + skip);
+    if (size_t end = path.find(L". "); end != std::wstring::npos) path = path.substr(0, end);
+    while (!path.empty() && (path.back() == L'.' || path.back() == L' ')) path.pop_back();
+    if (fs::isfile(path)) return path;
+    if (fs::isdir(path) && fs::isfile(path + L"\\node.exe")) return path + L"\\node.exe";   // (npm: its Node.js)
+    const std::wstring low = fs::py_lower(path);
+    if (size_t d = low.find(L"\\dotnet\\"); d != std::wstring::npos && fs::isfile(path.substr(0, d) + L"\\dotnet\\dotnet.exe"))
+        return path.substr(0, d) + L"\\dotnet\\dotnet.exe";
+    return {};
+}
+void load_update_icons(Icons& icons, Json& results, const std::atomic<bool>& cancel) {
+    const Json progs = results.contains("progs") && results["progs"].is_array() ? results["progs"] : Json::array();
+    auto one = [&](Json& rows) {
+        if (!rows.is_array()) return;
+        Json copy = rows;
+        updates::match_installed(copy, progs);
+        for (auto& r : copy) {
+            if (cancel) return;
+            const std::int64_t key = update_icon_key(r);
+            {
+                std::lock_guard g(icons.lock);
+                if (icons.pixels.count(key)) continue;
+            }
+            Json src = S(r, "icon_ref").empty() ? Json() : uninstall::icon_source(Json{{"icon", S(r, "icon_ref")}});
+            if (src.is_null()) {
+                const std::wstring exe = runtime_exe(r);
+                if (!exe.empty()) src = Json{{"path", utf8(exe)}, {"index", 0}};
+            }
+            load_icon(icons, key, src);
+        }
+    };
+    for (const char* key : {"programs", "python", "node", "dotnet", "vc"}) {
+        if (!results.contains(key) || !results[key].is_object()) continue;
+        Json& r = results[key];
+        for (const char* list : {"outdated", "current", "untracked", "rows"})
+            if (r.contains(list)) one(r[list]);
+    }
 }
 
 // ============================================================================================================
@@ -413,7 +482,8 @@ private:
 class Updates final : public ToolModel {
 public:
     Scanner scanner() const override {
-        return [](const std::atomic<bool>& cancel, const Progress& progress) {
+        auto icons = icons_;
+        return [icons](const std::atomic<bool>& cancel, const Progress& progress) {
             progress(L"Asking winget and the runtimes' release lists…", -1);
             Json out = Json::object();
             std::mutex mu;
@@ -436,9 +506,14 @@ public:
             pool.emplace_back([&] { run("progs", [] { return programs::read_installed_programs(); }); });
             for (auto& t : pool) t.join();
             if (cancel) return Json();
+            progress(L"Finding the programs' icons…", -1);
+            load_plain_icon(*icons);
+            load_update_icons(*icons, out, cancel);
+            if (cancel) return Json();
             return out;
         };
     }
+    std::shared_ptr<Icons> icons() const override { return icons_; }
 
     void set_result(Json result) override {
         groups_.clear();
@@ -732,6 +807,7 @@ private:
         auto d = done_.find(key);
         row.tick = d != done_.end() || !B(r, "selectable") ? -1 : ticked_.count(key) ? 1 : 0;
         row.title = WS(r, "name");
+        row.icon = picture_for(r);
         const std::wstring inst = WS(r, "installed"), latest = WS(r, "latest");
         row.right = latest != L"-" && !latest.empty() && latest != inst ? inst + L" → " + latest : inst;
         std::wstring sub = d != done_.end() ? d->second : st == "manual"   ? L"Update by hand. " + WS(r, "note")
@@ -754,6 +830,7 @@ private:
             k.key = base + static_cast<std::int64_t>(i);
             k.indent = 1;
             k.title = WS(r, "name");
+            k.icon = picture_for(r);
             k.sub = S(r, "status") == "ok" ? WS(r, "id") : WS(r, "note");
             k.right = WS(r, "installed");
             if (!WS(r, "url").empty()) k.path = WS(r, "url");
@@ -771,6 +848,11 @@ private:
         if (open || !filter_.empty())
             for (auto& k : kids) out.push_back(std::move(k));
     }
+    std::int64_t picture_for(const Json& r) const {
+        const std::int64_t key = update_icon_key(r);
+        return has_icon(icons_, key) ? key : kPlainIcon;
+    }
+    std::shared_ptr<Icons> icons_ = std::make_shared<Icons>();
     std::vector<Group> groups_;
     Json current_ = Json::array(), untracked_ = Json::array(), unchecked_ = Json::array(), progs_ = Json::array();
     Json deep_rows_ = Json::array();
@@ -790,7 +872,8 @@ std::wstring fmt_delay(int secs) {
 class Startup final : public ToolModel {
 public:
     Scanner scanner() const override {
-        return [](const std::atomic<bool>& cancel, const Progress& progress) {
+        auto icons = icons_;
+        return [icons](const std::atomic<bool>& cancel, const Progress& progress) {
             progress(L"Reading what starts with Windows…", -1);
             Json e = startup::read_entries();
             if (cancel) return Json();
@@ -799,9 +882,21 @@ public:
             if (cancel) return Json();
             startup::add_impact(e);
             startup::add_delays(e);
+            // each program's own icon, keyed like its row
+            {
+                std::lock_guard g(icons->lock);
+                icons->pixels.clear();
+            }
+            load_plain_icon(*icons);
+            for (size_t i = 0; i < e.size() && !cancel; ++i) {
+                const std::wstring target = WS(e[i], "target");
+                if (!target.empty() && fs::isfile(target))
+                    load_icon(*icons, static_cast<std::int64_t>(i) + 1, Json{{"path", utf8(target)}, {"index", 0}});
+            }
             return Json{{"entries", e}};
         };
     }
+    std::shared_ptr<Icons> icons() const override { return icons_; }
     void set_result(Json result) override {
         entries_ = result.value("entries", Json::array());
         ticked_.clear();
@@ -837,6 +932,7 @@ public:
                 if (!matches(WS(e, "name") + L" " + WS(e, "publisher") + L" " + WS(e, "command"))) continue;
                 ToolRow r;
                 r.key = static_cast<std::int64_t>(i) + 1;
+                r.icon = has_icon(icons_, r.key) ? r.key : kPlainIcon;
                 r.tick = B(e, "readonly") ? -1 : ticked_.count(i) ? 1 : 0;
                 r.title = WS(e, "name");
                 std::vector<std::wstring> bits;
@@ -1039,6 +1135,7 @@ private:
         for (auto i : ticked_) (is_on(entries_[i]) ? on : off)++;
         return {on, off};
     }
+    std::shared_ptr<Icons> icons_ = std::make_shared<Icons>();
     Json entries_ = Json::array();
     std::set<size_t> ticked_;
     int delay_ = 60;

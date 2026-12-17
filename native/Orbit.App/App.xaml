@@ -9,6 +9,15 @@
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
+            <!-- Orbit's mark: white in the dark theme, dark grey in the light one -->
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Default">
+                    <BitmapImage x:Key="OrbitMarkImage" UriSource="ms-appx:///Assets/OrbitMark.png" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <BitmapImage x:Key="OrbitMarkImage" UriSource="ms-appx:///Assets/OrbitMarkDark.png" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
             <!-- One row of Settings: a card like Windows 11's Settings app -->
             <Style x:Key="SettingsCard" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />

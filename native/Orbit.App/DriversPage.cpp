@@ -2,9 +2,10 @@
 // Windows Update, the makers' own drivers, restore points, backups); this decides what the list shows,
 // what's ticked and what each button does. Scans and actions run on worker threads over copies.
 //
-// The list: devices Device Manager flags (with the driver that fixes them, when there is one), the
-// updates by kind of device, updates hidden in Windows Update, what was checked, and every driver on
-// this PC folded by kind.
+// Above the list, three tiles: updates, what needs a look, and how many drivers there are. Two tabs:
+// "Updates & problems" (devices Device Manager flags, with those that share a cause merged into one
+// row; the updates by kind of device; updates hidden in Windows Update; what couldn't be checked) and
+// "All drivers" (every driver on this PC, folded by kind).
 #include "pch.h"
 #include "ToolPages.h"
 
@@ -123,6 +124,30 @@ std::wstring short_hwid(const std::string& id) {
     return W(out);
 }
 
+// Who made a device, from its hardware ID: ('PCI', 'Intel') for 'PCI\VEN_8086&DEV_7ACC...'. The
+// vendor is empty when the ID names none, or the number isn't one of the common makers (then
+// 'vendor 1235').
+std::pair<std::string, std::string> maker_of(const std::string& hwid) {
+    std::string up;
+    for (char c : hwid) up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    const std::string bus = up.substr(0, up.find('\\'));
+    size_t at = up.find("VEN_");
+    if (at == std::string::npos) at = up.find("VID_");
+    if (at == std::string::npos || at + 8 > up.size()) return {bus, ""};
+    const std::string id = up.substr(at + 4, 4);
+    static const std::map<std::string, const char*> pci = {
+        {"8086", "Intel"}, {"8087", "Intel"}, {"10DE", "NVIDIA"}, {"1002", "AMD"}, {"1022", "AMD"}, {"10EC", "Realtek"},
+        {"14E4", "Broadcom"}, {"168C", "Qualcomm"}, {"17CB", "Qualcomm"}, {"1969", "Qualcomm"}, {"1B21", "ASMedia"},
+        {"144D", "Samsung"}, {"15B7", "Western Digital"}, {"1987", "Phison"}, {"1C5C", "SK hynix"}};
+    static const std::map<std::string, const char*> usb = {
+        {"8087", "Intel"}, {"046D", "Logitech"}, {"1235", "Focusrite"}, {"0BDA", "Realtek"}, {"1532", "Razer"},
+        {"045E", "Microsoft"}, {"05AC", "Apple"}, {"0B05", "ASUS"}, {"1B1C", "Corsair"}, {"054C", "Sony"},
+        {"057E", "Nintendo"}, {"0A12", "Cambridge Silicon Radio"}, {"2109", "VIA Labs"}, {"0781", "SanDisk"}};
+    const auto& table = up.compare(0, 3, "USB") == 0 || up.compare(0, 3, "HID") == 0 ? usb : pci;
+    const auto it = table.find(id);
+    return {bus, it != table.end() ? it->second : "vendor " + id};
+}
+
 std::wstring device_name(const Json& d) {
     const std::string f = S(d, "FriendlyName");
     return W(f.empty() ? S(d, "DeviceName") : f);
@@ -152,6 +177,28 @@ public:
         };
     }
 
+    std::vector<Tile> tiles() const override {
+        std::vector<Tile> t;
+        const auto open = static_cast<std::int64_t>(open_updates());
+        if (!errors_.empty() && updates_.empty())
+            t.push_back({L"?", L"updates: couldn't check", L"Windows Update didn't answer. Scan again in a moment", 0});
+        else
+            t.push_back({std::to_wstring(open), open == 1 ? L"driver update" : L"driver updates",
+                         open ? L"Newer drivers found. Tick the ones you want, then Install" : L"Nothing newer from Windows Update or the makers",
+                         0});
+        const auto look = static_cast<std::int64_t>(problem_groups().size());
+        t.push_back({std::to_wstring(look), look == 1 ? L"needs a look" : L"need a look",
+                     look ? L"Devices Device Manager flags: missing drivers, or devices that can't start" : L"No device has a problem",
+                     0});
+        t.push_back({std::to_wstring(installed_.size()), L"drivers on this PC", L"Every driver installed: see All drivers", 0});
+        return t;
+    }
+    std::vector<std::pair<std::wstring, std::string>> views() const override {
+        return {{L"Updates & problems", "main"}, {L"All drivers", "all"}};
+    }
+    std::string view() const override { return view_; }
+    void set_view(const std::string& key) override { view_ = key == "all" ? "all" : "main"; }
+
     void set_result(Json result) override {
         installed_ = result.value("installed", Json::array());
         updates_ = result.value("updates", Json::array());
@@ -161,6 +208,7 @@ public:
         steps_ = result.value("steps", Json::object());
         done_.clear();
         open_.clear();
+        view_ = "main";
         preset("all");
     }
     std::vector<std::pair<std::string, Json>> dash(bool failed) const override {
@@ -177,32 +225,64 @@ public:
     std::wstring scan_status() const override {
         if (!errors_.empty() && updates_.empty()) return L"Couldn't check Windows Update. Try again in a moment.";
         if (!updates_.empty()) return L"Found " + plural_w(static_cast<std::int64_t>(updates_.size()), "driver update") + L".";
-        if (!problems_.empty())
-            return L"No driver updates. " + plural_w(static_cast<std::int64_t>(problems_.size()), "device") + L" with a problem.";
+        if (!problems_.empty()) {
+            const auto n = static_cast<std::int64_t>(problem_groups().size());
+            return L"No driver updates. " + std::to_wstring(n) + (n == 1 ? L" thing needs a look." : L" things need a look.");
+        }
         return L"Your drivers are up to date.";
     }
 
     std::vector<ToolRow> rows() const override {
         std::vector<ToolRow> out;
-        // devices with a problem
+        if (view_ == "all") {
+            all_drivers(out);
+            return out;
+        }
+        // devices with a problem (those with the same cause as one row that folds open)
         {
             std::vector<ToolRow> mine;
-            for (size_t i = 0; i < problems_.size(); ++i) {
-                const Json& p = problems_[i];
-                if (!matches(device_name(p) + L" " + WS(p, "ProblemText") + L" " + WS(p, "DeviceID"))) continue;
-                ToolRow r;
-                r.key = kProblem + static_cast<std::int64_t>(i);
-                r.title = device_name(p);
-                const bool fix = !S(p, "fix").empty();
-                const int code = p.value("Problem", 0);
-                r.sub = WS(p, "ProblemText") + (fix ? L" · A driver for it is listed below"
-                                                    : code == 28 ? L" · Windows Update has no driver for it" : L"") +
-                        (S(p, "HardWareID").empty() ? L"" : L" · " + short_hwid(S(p, "HardWareID")));
-                r.right = fix ? L"Fix below" : L"";
-                mine.push_back(std::move(r));
+            std::int64_t g = 0;
+            for (const auto& grp : problem_groups()) {
+                std::vector<ToolRow> kids;
+                for (auto i : grp.members) {
+                    const Json& p = problems_[i];
+                    if (!matches(device_name(p) + L" " + WS(p, "ProblemText") + L" " + WS(p, "DeviceID") + L" " + grp.title)) continue;
+                    ToolRow r;
+                    r.key = kProblem + static_cast<std::int64_t>(i);
+                    r.title = device_name(p);
+                    const bool fix = !S(p, "fix").empty();
+                    const int code = p.value("Problem", 0);
+                    r.sub = WS(p, "ProblemText") + (fix ? L" · A driver for it is listed below"
+                                                        : code == 28 ? L" · Windows Update has no driver for it" : L"") +
+                            (S(p, "HardWareID").empty() ? L"" : L" · " + short_hwid(S(p, "HardWareID")));
+                    r.right = fix ? L"Fix below" : L"";
+                    kids.push_back(std::move(r));
+                }
+                if (kids.empty()) continue;
+                if (grp.members.size() == 1) {
+                    mine.push_back(std::move(kids[0]));
+                    continue;
+                }
+                const std::int64_t key = kFoldProblem - g++;
+                const bool open = open_.count(key) || !filter_.empty();
+                ToolRow head;
+                head.key = key;
+                head.group = true;
+                head.chevron = true;
+                head.open = open;
+                head.title = grp.title;
+                head.sub = grp.sub;
+                head.right = std::to_wstring(grp.members.size());
+                mine.push_back(std::move(head));
+                if (open)
+                    for (auto& k : kids) {
+                        k.indent = 1;
+                        k.sub = short_hwid(S(problems_[static_cast<size_t>(k.key - kProblem)], "HardWareID"));
+                        mine.push_back(std::move(k));
+                    }
             }
             if (!mine.empty()) {
-                out.push_back(heading(-1, L"DEVICES WITH A PROBLEM", std::to_wstring(mine.size())));
+                out.push_back(heading(-1, L"NEEDS A LOOK", std::to_wstring(problem_groups().size())));
                 for (auto& m : mine) out.push_back(std::move(m));
             }
         }
@@ -239,20 +319,9 @@ public:
             }
             add_fold(out, kFoldHidden, L"Hidden updates (Windows Update doesn't offer these)", kids);
         }
-        // what was checked
-        {
-            static const std::pair<const char*, const wchar_t*> order[] = {
-                {"installed", L"This PC's devices"}, {"wu", L"Windows Update"}, {"intel", L"Intel"}, {"nvidia", L"NVIDIA"}, {"amd", L"AMD"}};
+        // what couldn't be checked (what was checked is said under the title)
+        if (!errors_.empty()) {
             std::vector<ToolRow> kids;
-            for (auto& [key, title] : order) {
-                if (!steps_.contains(key)) continue;
-                ToolRow r;
-                r.key = kStep + static_cast<std::int64_t>(kids.size());
-                r.indent = 1;
-                r.title = title;
-                r.right = W(steps_[key][0].get<std::string>());
-                kids.push_back(std::move(r));
-            }
             for (size_t i = 0; i < errors_.size(); ++i) {
                 ToolRow r;
                 r.key = kStep + 50 + static_cast<std::int64_t>(i);
@@ -261,63 +330,38 @@ public:
                 r.sub = W(errors_[i].get<std::string>());
                 kids.push_back(std::move(r));
             }
-            add_fold(out, kFoldSteps, L"What was checked", kids, !errors_.empty());
-        }
-        // every driver on this PC, folded by kind
-        {
-            std::map<std::string, std::vector<size_t>> by_kind;
-            for (size_t i = 0; i < installed_.size(); ++i) by_kind[kind_of(S(installed_[i], "DeviceClass"))].push_back(i);
-            bool any = false;
-            std::int64_t g = 0;
-            for (auto& [kind, list] : by_kind) {
-                std::vector<ToolRow> kids;
-                for (auto i : list) {
-                    const Json& d = installed_[i];
-                    const std::wstring name = device_name(d);
-                    const std::wstring sub = WS(d, "DriverProviderName") + (S(d, "DriverDate").empty() ? L"" : L" · " + short_date(S(d, "DriverDate"))) +
-                                             (S(d, "InfName").empty() ? L"" : L" · " + WS(d, "InfName"));
-                    if (!matches(name + L" " + sub + L" " + WS(d, "DeviceName") + L" " + W(kind))) continue;
-                    ToolRow r;
-                    r.key = kDevice + static_cast<std::int64_t>(i);
-                    r.indent = 1;
-                    r.title = name;
-                    r.sub = sub;
-                    r.right = S(d, "DriverVersion").empty() ? L"no driver" : WS(d, "DriverVersion");
-                    kids.push_back(std::move(r));
-                }
-                if (kids.empty()) continue;
-                if (!any) out.push_back(heading(-90, L"EVERY DRIVER ON THIS PC", std::to_wstring(installed_.size())));
-                any = true;
-                add_fold(out, kFoldKind - g++, W(kind), kids);
-            }
+            add_fold(out, kFoldSteps, L"What couldn't be checked", kids, true);
         }
         return out;
     }
 
     std::pair<std::wstring, std::wstring> header() const override {
+        const std::wstring checked = checked_line();
         if (updates_.empty()) {
             if (!errors_.empty()) return {L"Couldn't check for updates", L"Windows Update didn't give an answer. Try again in a moment."};
-            if (!problems_.empty())
-                return {L"No driver updates",
-                        L"Nothing newer from Windows Update or the makers · " +
-                            plural_w(static_cast<std::int64_t>(problems_.size()), "device") + L" with a problem, listed first"};
-            return {L"Your drivers are up to date", L"All " + std::to_wstring(installed_.size()) + L" drivers on this PC are current"};
+            if (!problems_.empty()) return {L"No driver updates", checked};
+            return {L"Your drivers are up to date", checked};
         }
-        return {L"Ready to update",
-                plural_w(static_cast<std::int64_t>(updates_.size()), "driver update") + L" found · tick the ones you want, then install"};
+        return {L"Ready to update", L"Tick the ones you want, then install · " + checked};
     }
     std::pair<std::wstring, bool> action() const override {
         const size_t n = ticked_updates().size();
+        if (!open_updates()) return {L"", false};   // (no button when there's nothing to install)
         return {n ? L"Install " + plural_w(static_cast<std::int64_t>(n), "driver") : L"Install", n > 0};
     }
-    std::pair<std::wstring, std::wstring> empty() const override { return {L"Nothing to show", L"Nothing matches the filter."}; }
+    std::pair<std::wstring, std::wstring> empty() const override {
+        if (filter_.empty() && view_ == "main")
+            return {L"Nothing needs you", L"No driver updates, and every device works. All drivers lists what's installed."};
+        return {L"Nothing to show", L"Nothing matches the filter."};
+    }
     std::wstring footer() const override {
         if (!open_updates()) return updates_.empty() ? L"Nothing to install" : L"All done";
         return std::to_wstring(ticked_updates().size()) + L" of " + std::to_wstring(open_updates()) + L" ticked";
     }
 
     void toggle(std::int64_t key) override {
-        if (key == kFoldHidden || key == kFoldSteps || (key <= kFoldKind && key > kFoldKind - 500)) {   // a fold
+        if (key == kFoldHidden || key == kFoldSteps || (key <= kFoldKind && key > kFoldKind - 500) ||
+            (key <= kFoldProblem && key > kFoldProblem - 100)) {   // a fold
             if (!open_.erase(key)) open_.insert(key);
             return;
         }
@@ -325,7 +369,10 @@ public:
             if (!ticked_.erase(key)) ticked_.insert(key);
     }
 
-    std::vector<std::pair<std::wstring, std::string>> presets() const override { return {{L"All updates", "all"}, {L"None", "none"}}; }
+    std::vector<std::pair<std::wstring, std::string>> presets() const override {
+        if (view_ == "all" || (!open_updates() && hidden_.empty())) return {};   // (nothing to tick)
+        return {{L"All updates", "all"}, {L"None", "none"}};
+    }
     void preset(const std::string& key) override {
         ticked_.clear();
         if (key != "all") return;
@@ -350,6 +397,7 @@ public:
         size_t hideable = 0;
         for (auto k : ticked_updates())
             if (const Json* u = find(k); u && (S(*u, "source").empty() || S(*u, "source") == "wu")) ++hideable;
+        if (open_updates() || !hidden_.empty())
         x.push_back({"hide", hideable ? L"Hide (" + std::to_wstring(hideable) + L")" : L"Hide",
                      hideable ? L"Windows Update stops offering the ticked updates. Undo, or ticking them under Hidden updates, offers them again"
                               : L"Tick Windows Update's updates to hide them (the makers' own can't be hidden)",
@@ -526,7 +574,86 @@ public:
 
 private:
     static constexpr std::int64_t kUpdate = 1, kHidden = 20000, kProblem = 40000, kStep = 60000, kDevice = 100000;
-    static constexpr std::int64_t kFoldHidden = -100, kFoldSteps = -101, kFoldKind = -200;
+    static constexpr std::int64_t kFoldHidden = -100, kFoldSteps = -101, kFoldKind = -200, kFoldProblem = -1000;
+
+    // Devices with a problem, those with the same cause together: the same problem code and the same
+    // maker on the same bus, with no driver found for them (one found is shown on its own, with it).
+    struct ProblemGroup {
+        std::vector<size_t> members;
+        std::wstring title, sub;
+    };
+    std::vector<ProblemGroup> problem_groups() const {
+        std::vector<ProblemGroup> out;
+        std::map<std::string, size_t> at;   // cause -> index in out
+        for (size_t i = 0; i < problems_.size(); ++i) {
+            const Json& p = problems_[i];
+            const auto [bus, maker] = maker_of(S(p, "HardWareID"));
+            const int code = p.value("Problem", 0);
+            const std::string cause = std::to_string(code) + "|" + bus + "|" + maker;
+            if (!S(p, "fix").empty() || maker.empty()) {
+                out.push_back({{i}, {}, {}});
+                continue;
+            }
+            auto it = at.find(cause);
+            if (it == at.end()) {
+                at[cause] = out.size();
+                out.push_back({{i}, {}, {}});
+            } else {
+                out[it->second].members.push_back(i);
+            }
+        }
+        for (auto& g : out) {
+            if (g.members.size() < 2) continue;
+            const Json& p = problems_[g.members[0]];
+            const auto [bus, maker] = maker_of(S(p, "HardWareID"));
+            const int code = p.value("Problem", 0);
+            const auto n = std::to_wstring(g.members.size());
+            if (maker == "Intel" && bus == "PCI" && code == 28) {
+                g.title = L"Intel chipset devices without a driver";
+                g.sub = n + L" devices · Usually all fixed at once by Intel's Chipset Device Software (from Intel or your PC's maker)";
+            } else {
+                g.title = W(maker) + L" devices: " + WS(p, "ProblemText");
+                g.sub = n + L" devices with the same problem" +
+                        (code == 28 ? L" · Windows Update has no driver for them; " + W(maker) + L"'s support site may" : L"");
+            }
+        }
+        return out;
+    }
+    // "Checked Windows Update, Intel, NVIDIA and AMD"
+    std::wstring checked_line() const {
+        static const std::pair<const char*, const wchar_t*> order[] = {{"wu", L"Windows Update"}, {"intel", L"Intel"}, {"nvidia", L"NVIDIA"}, {"amd", L"AMD"}};
+        std::vector<std::wstring> names;
+        for (auto& [key, name] : order)
+            if (steps_.contains(key)) names.push_back(name);
+        if (names.empty()) return L"Checked this PC's devices";
+        std::wstring line = L"Checked ";
+        for (size_t i = 0; i < names.size(); ++i) line += (i == 0 ? L"" : i + 1 == names.size() ? L" and " : L", ") + names[i];
+        return line;
+    }
+    // Every driver on this PC, folded by kind (the All drivers tab).
+    void all_drivers(std::vector<ToolRow>& out) const {
+        std::map<std::string, std::vector<size_t>> by_kind;
+        for (size_t i = 0; i < installed_.size(); ++i) by_kind[kind_of(S(installed_[i], "DeviceClass"))].push_back(i);
+        std::int64_t g = 0;
+        for (auto& [kind, list] : by_kind) {
+            std::vector<ToolRow> kids;
+            for (auto i : list) {
+                const Json& d = installed_[i];
+                const std::wstring name = device_name(d);
+                const std::wstring sub = WS(d, "DriverProviderName") + (S(d, "DriverDate").empty() ? L"" : L" · " + short_date(S(d, "DriverDate"))) +
+                                         (S(d, "InfName").empty() ? L"" : L" · " + WS(d, "InfName"));
+                if (!matches(name + L" " + sub + L" " + WS(d, "DeviceName") + L" " + W(kind))) continue;
+                ToolRow r;
+                r.key = kDevice + static_cast<std::int64_t>(i);
+                r.indent = 1;
+                r.title = name;
+                r.sub = sub;
+                r.right = S(d, "DriverVersion").empty() ? L"no driver" : WS(d, "DriverVersion");
+                kids.push_back(std::move(r));
+            }
+            add_fold(out, kFoldKind - g++, W(kind), kids);
+        }
+    }
 
     const Json* find(std::int64_t key) const {
         if (key >= kUpdate && key < kHidden) {
@@ -590,6 +717,7 @@ private:
     Json installed_ = Json::array(), updates_ = Json::array(), hidden_ = Json::array(), problems_ = Json::array(),
          errors_ = Json::array(), steps_ = Json::object();
     std::set<std::int64_t> ticked_, open_;
+    std::string view_ = "main";   // the tab: "main" (updates & problems) or "all" (every driver)
     std::map<std::int64_t, std::pair<std::string, std::wstring>> done_;   // key -> (ok|failed, what happened)
     mutable bool protection_ = true;
     bool restore_ = true, enable_ = false;

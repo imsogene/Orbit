@@ -6,6 +6,8 @@
 
 #include <winrt/Microsoft.UI.Interop.h>
 #include <winrt/Microsoft.UI.Xaml.Media.Animation.h>
+#include <winrt/Microsoft.UI.Xaml.Documents.h>
+#include <winrt/Microsoft.UI.Xaml.Hosting.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
 #include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
 #include <winrt/Windows.Storage.Streams.h>
@@ -28,6 +30,7 @@
 #include <sstream>
 #include <string>
 
+#include "IconMotion.h"
 #include "ShellData.h"
 #include "orbit/app_info.h"
 #include "orbit/clean_engine.h"
@@ -162,6 +165,14 @@ namespace winrt::Orbit::implementation
         StartupNotes();
         BuildNavigation();
         BuildAbout();
+        {
+            using ::orbit::app::motion::Kind;
+            using ::orbit::app::motion::on_hover;
+            on_hover(OptionsButton(), OptionsButton().Content().as<UIElement>(), Kind::Spin);
+            on_hover(RescanButton(), RescanButton().Content().as<UIElement>(), Kind::Spin);
+            on_hover(CloseResultsButton(), CloseResultsButton().Content().as<UIElement>(), Kind::Twist);
+            on_hover(AboutCloseButton(), AboutCloseButton().Content().as<UIElement>(), Kind::Twist);
+        }
         // The planet panel is ready once the page has laid out (it needs its size for the swap chain).
         PlanetPanel().Loaded([this](auto&&, auto&&) { StartPlanets(); });
     }
@@ -195,6 +206,7 @@ namespace winrt::Orbit::implementation
             Controls::FontIcon icon;
             icon.Glyph(L"\xE909");   // (a globe with its orbit)
             orbit.Icon(icon);
+            ::orbit::app::motion::on_hover(orbit, icon, ::orbit::app::motion::Kind::Spin);
             Controls::ToolTipService::SetToolTip(orbit, box_value(L"Your PC's orbit: every area at a glance"));
             Nav().MenuItems().Append(orbit);
         }
@@ -206,6 +218,12 @@ namespace winrt::Orbit::implementation
             Controls::FontIcon icon;
             icon.Glyph(hstring(kSections[i].glyph));
             item.Icon(icon);
+            {
+                // each section's icon has its own little motion
+                using ::orbit::app::motion::Kind;
+                static constexpr Kind kinds[] = {Kind::Sweep, Kind::Hop, Kind::Pop, Kind::Wiggle, Kind::Glow, Kind::Beat};
+                ::orbit::app::motion::on_hover(item, icon, i < std::size(kinds) ? kinds[i] : Kind::Pop);
+            }
             Controls::ToolTipService::SetToolTip(item, box_value(hstring(kSections[i].summary)));
             Nav().MenuItems().Append(item);
         }
@@ -291,6 +309,30 @@ namespace winrt::Orbit::implementation
         UpdatePlacement();
         UpdatePlanetVisibility();
         FadeInPlanet();
+#ifndef NDEBUG
+        // Tests: ORBIT_TEST_INTRO=<note> opens Clean > Cleanup two seconds in and plays what follows a
+        // clean, with that note (nothing is cleaned).
+        wchar_t note[128]{};
+        if (::GetEnvironmentVariableW(L"ORBIT_TEST_INTRO", note, 128))
+        {
+            auto timer = m_dispatcher.CreateTimer();
+            timer.Interval(std::chrono::seconds(2));
+            timer.IsRepeating(false);
+            timer.Tick([this, text = std::wstring(note)](auto&&, auto&&)
+            {
+                Nav().SelectedItem(Nav().MenuItems().GetAt(1));
+                ShowPage(0);
+                if (Tool* t = ToolFor(m_page))
+                {
+                    t->note = text;
+                    RenderTool();
+                    PlayIntro();
+                }
+            });
+            timer.Start();
+            m_testTimer = timer;
+        }
+#endif
     }
 
     // ---- navigation -------------------------------------------------------------------------
@@ -808,6 +850,7 @@ namespace winrt::Orbit::implementation
             PageText().VerticalAlignment(VerticalAlignment::Bottom);
             PageText().HorizontalAlignment(HorizontalAlignment::Center);
         }
+        p = StagePlacement(p, w, h);   // (the Shutdown page's Moon, on its stage)
         if (m_planets) m_planets->set_placement(p);
     }
 
@@ -841,6 +884,209 @@ namespace winrt::Orbit::implementation
 
     // A new planet fades in (skipped when Windows animations are off). The animation stops at its
     // end and the panel keeps the local value 1, so hiding it later just sets 0.
+    // ---- the poem, word by word (the Python view's begin_intro) ---------------------------
+
+    namespace
+    {
+        // INTRO_WAIT, INTRO_WORD, INTRO_WORD_S, INTRO_GAP, INTRO_REST_S
+        constexpr double kIntroWait = 0.35, kIntroWord = 0.16, kIntroWordS = 0.55, kIntroGap = 0.15, kIntroRestS = 0.75;
+        double smooth(double x)
+        {
+            x = (std::clamp)(x, 0.0, 1.0);
+            return x * x * (3 - 2 * x);
+        }
+    }
+
+    void MainWindow::PlayIntro()
+    {
+        EndIntro();
+        const std::wstring poem(PagePoem().Text());
+        if (!AnimationsOn() || poem.empty()) return;
+        m_introOn = true;
+        m_introPage = m_page;
+        m_introStart = std::chrono::steady_clock::now();
+        m_introRest = false;
+        m_noteAt = -1;
+        m_noteText = std::wstring(PageNote().Text());
+        // the poem as one run per word, each with its own brush to fade
+        auto base = PagePoem().Foreground().try_as<Media::SolidColorBrush>();
+        m_introColor = base ? base.Color() : winrt::Windows::UI::Color{ 0x8b, 0x80, 0x80, 0x80 };
+        m_introWords.clear();
+        auto inlines = PagePoem().Inlines();
+        inlines.Clear();
+        size_t at = 0;
+        while (at <= poem.size())
+        {
+            size_t end = poem.find_first_of(L" \n", at);
+            if (end == std::wstring::npos) end = poem.size();
+            if (end > at)
+            {
+                Documents::Run run;
+                run.Text(hstring(poem.substr(at, end - at)));
+                auto col = m_introColor;
+                col.A = 0;
+                Media::SolidColorBrush brush(col);
+                run.Foreground(brush);
+                inlines.Append(run);
+                m_introWords.push_back(brush);
+            }
+            if (end >= poem.size()) break;
+            if (poem[end] == L'\n') inlines.Append(Documents::LineBreak());
+            else
+            {
+                Documents::Run space;
+                space.Text(L" ");
+                inlines.Append(space);
+            }
+            at = end + 1;
+        }
+        // everything else waits for the poem
+        for (UIElement e : { PageHero().as<UIElement>(), PageHint().as<UIElement>(), PageNote().as<UIElement>(),
+                             StartButton().as<UIElement>(), OptionsLink().as<UIElement>() })
+            e.Opacity(0.0);
+        PlanetPanel().Opacity(0.0);
+        m_introToken = Media::CompositionTarget::Rendering([this](auto&&, auto&&) { IntroTick(); });
+    }
+
+    void MainWindow::IntroTick()
+    {
+        if (!m_introOn) return;
+        if (m_page != m_introPage || SectionView().Visibility() != Visibility::Visible || ResultsView().Visibility() == Visibility::Visible)
+        {
+            EndIntro();
+            return;
+        }
+        const double e = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_introStart).count();
+        for (size_t k = 0; k < m_introWords.size(); ++k)
+        {
+            const double a = smooth((e - kIntroWait - static_cast<double>(k) * kIntroWord) / kIntroWordS);
+            auto col = m_introColor;
+            col.A = static_cast<uint8_t>(m_introColor.A * a + 0.5);
+            m_introWords[k].Color(col);
+        }
+        const double poemIn = kIntroWait + (std::max)(0.0, static_cast<double>(m_introWords.size()) - 1) * kIntroWord + kIntroWordS;
+        const double restAt = poemIn + kIntroGap;
+        if (e >= restAt)
+        {
+            if (!m_introRest)
+            {
+                m_introRest = true;
+                FadeInPlanet();
+            }
+            const double k = smooth((e - restAt) / kIntroRestS);
+            for (UIElement el : { PageHero().as<UIElement>(), PageHint().as<UIElement>(), StartButton().as<UIElement>(), OptionsLink().as<UIElement>() })
+                el.Opacity(k);
+        }
+        // the note: rises in with the page, counts up to its number, then a shine crosses it once
+        if (!m_noteText.empty() && e >= restAt + 0.2)
+        {
+            if (m_noteAt < 0)
+            {
+                m_noteAt = e;
+                PageNote().Opacity(1.0);
+                m_noteBrush = PageNote().Foreground();
+                auto v = Hosting::ElementCompositionPreview::GetElementVisual(PageNote());
+                Hosting::ElementCompositionPreview::SetIsTranslationEnabled(PageNote(), true);
+                auto comp = v.Compositor();
+                auto ease = comp.CreateCubicBezierEasingFunction({ 0.16f, 1.f }, { 0.3f, 1.f });
+                auto rise = comp.CreateVector3KeyFrameAnimation();
+                rise.InsertKeyFrame(0.f, { 0.f, 14.f, 0.f });
+                rise.InsertKeyFrame(1.f, { 0.f, 0.f, 0.f }, ease);
+                rise.Duration(std::chrono::milliseconds(650));
+                v.StartAnimation(L"Translation", rise);
+                auto fade = comp.CreateScalarKeyFrameAnimation();
+                fade.InsertKeyFrame(0.f, 0.f);
+                fade.InsertKeyFrame(1.f, 1.f, ease);
+                fade.Duration(std::chrono::milliseconds(450));
+                v.StartAnimation(L"Opacity", fade);
+                v.CenterPoint({ 0.f, static_cast<float>(PageNote().ActualHeight() / 2), 0.f });
+                auto pop = comp.CreateVector3KeyFrameAnimation();
+                pop.InsertKeyFrame(0.f, { 0.92f, 0.92f, 1.f });
+                pop.InsertKeyFrame(0.6f, { 1.05f, 1.05f, 1.f }, ease);
+                pop.InsertKeyFrame(1.f, { 1.f, 1.f, 1.f }, ease);
+                pop.Duration(std::chrono::milliseconds(700));
+                v.StartAnimation(L"Scale", pop);
+            }
+            const double n = e - m_noteAt;
+            // count up the first number in it ("Freed 1.4 GB": 0.0 -> 1.4), keeping its decimals
+            {
+                const std::wstring& t = m_noteText;
+                size_t a = t.find_first_of(L"0123456789");
+                std::wstring shown = t;
+                if (a != std::wstring::npos)
+                {
+                    size_t b = a;
+                    while (b < t.size() && (iswdigit(t[b]) || (t[b] == L'.' && b + 1 < t.size() && iswdigit(t[b + 1])) || t[b] == L',')) ++b;
+                    std::wstring num = t.substr(a, b - a);
+                    num.erase(std::remove(num.begin(), num.end(), L','), num.end());
+                    const double target = _wtof(num.c_str());
+                    const size_t dot = num.find(L'.');
+                    const int decimals = dot == std::wstring::npos ? 0 : static_cast<int>(num.size() - dot - 1);
+                    const double x = (std::clamp)(n / 1.0, 0.0, 1.0);
+                    const double eased = 1 - std::pow(1 - x, 3);
+                    wchar_t buf[64];
+                    swprintf_s(buf, L"%.*f", decimals, target * eased);
+                    shown = t.substr(0, a) + buf + t.substr(b);
+                }
+                PageNote().Text(hstring(shown));
+            }
+            // the shine: a light band sweeping left to right once the number has landed
+            const double s = (n - 1.0) / 0.9;
+            if (s > 0 && s < 1)
+            {
+                auto accent = m_noteBrush ? m_noteBrush.try_as<Media::SolidColorBrush>() : nullptr;
+                const auto base = accent ? accent.Color() : winrt::Windows::UI::Color{ 255, 96, 165, 250 };
+                if (!m_noteShine)
+                {
+                    m_noteShine = Media::LinearGradientBrush();
+                    m_noteShine.StartPoint({ 0, 0.5 });
+                    m_noteShine.EndPoint({ 1, 0.5 });
+                    auto light = base;
+                    light.R = static_cast<uint8_t>(base.R + (255 - base.R) * 0.75);
+                    light.G = static_cast<uint8_t>(base.G + (255 - base.G) * 0.75);
+                    light.B = static_cast<uint8_t>(base.B + (255 - base.B) * 0.75);
+                    for (auto col : { base, base, light, base, base })
+                    {
+                        Media::GradientStop stop;
+                        stop.Color(col);
+                        m_noteShine.GradientStops().Append(stop);
+                    }
+                    PageNote().Foreground(m_noteShine);
+                }
+                const double mid = -0.25 + 1.5 * smooth(s);
+                const double offs[] = { 0.0, mid - 0.18, mid, mid + 0.18, 1.0 };
+                for (uint32_t i = 0; i < 5; ++i) m_noteShine.GradientStops().GetAt(i).Offset((std::clamp)(offs[i], 0.0, 1.0));
+            }
+            else if (s >= 1 && m_noteShine)
+            {
+                PageNote().Foreground(m_noteBrush);
+                m_noteShine = nullptr;
+            }
+        }
+        if (e >= restAt + kIntroRestS && (m_noteText.empty() || (m_noteAt >= 0 && e - m_noteAt > 2.0))) EndIntro();
+    }
+
+    void MainWindow::EndIntro()
+    {
+        if (!m_introOn) return;
+        m_introOn = false;
+        Media::CompositionTarget::Rendering(m_introToken);
+        m_introToken = {};
+        const auto poem = kPages[m_page].poem;   // (the page shown now: it may have changed)
+        PagePoem().Inlines().Clear();
+        PagePoem().Text(hstring(poem));
+        m_introWords.clear();
+        for (UIElement e : { PageHero().as<UIElement>(), PageHint().as<UIElement>(), PageNote().as<UIElement>(),
+                             StartButton().as<UIElement>(), OptionsLink().as<UIElement>() })
+            e.Opacity(1.0);
+        if (m_noteBrush) PageNote().Foreground(m_noteBrush);
+        m_noteShine = nullptr;
+        m_noteBrush = nullptr;
+        if (!m_noteText.empty() && m_introPage == m_page) PageNote().Text(hstring(m_noteText));
+        if (!m_introRest) FadeInPlanet();
+        m_introPage = SIZE_MAX;
+    }
+
     void MainWindow::FadeInPlanet()
     {
         if (m_fade)
@@ -1152,6 +1398,7 @@ namespace winrt::Orbit::implementation
 
     void MainWindow::RenderTool()
     {
+        struct StageAfter { MainWindow* w; ~StageAfter() { w->UpdateStage(); } } stageAfter{ this };   // (ShutdownStage.cpp)
         // Status: its own page (cards, history, programs), with the sun in its Health card
         const bool status = OnStatusPage();
         if (m_status) m_status->root().Visibility(status ? Visibility::Visible : Visibility::Collapsed);
@@ -1221,6 +1468,7 @@ namespace winrt::Orbit::implementation
             const auto [label, ok] = t->model->action();
             ActionButton().Content(box_value(hstring(label)));
             ActionButton().IsEnabled(ok && !Busy());
+            ActionButton().Visibility(label.empty() ? Visibility::Collapsed : Visibility::Visible);   // (nothing to do)
             RescanButton().IsEnabled(!Busy());
             CloseResultsButton().IsEnabled(!working);
             FilterBox().IsEnabled(!working);
@@ -1254,6 +1502,7 @@ namespace winrt::Orbit::implementation
                 PresetBar().Children().Append(b);
             }
             TickLabel().Visibility(t->model->presets().empty() ? Visibility::Collapsed : Visibility::Visible);
+            RenderTilesAndViews(*t->model, working);
             // the extra actions beside the main one
             ExtraBar().Children().Clear();
             for (const auto& x : t->model->extras())
@@ -1319,7 +1568,9 @@ namespace winrt::Orbit::implementation
         const auto [title, text] = t->model->empty();
         EmptyTitle().Text(hstring(title));
         EmptyText().Text(hstring(text));
+        const bool was = EmptyPanel().Visibility() == Visibility::Visible;
         EmptyPanel().Visibility(m_rows.empty() ? Visibility::Visible : Visibility::Collapsed);
+        if (m_rows.empty() && !was) ::orbit::app::motion::play(EmptyPanel().Children().GetAt(0), ::orbit::app::motion::Kind::Pop);
     }
 
     void MainWindow::ResultsList_ContainerContentChanging(Controls::ListViewBase const&,
@@ -1399,6 +1650,10 @@ namespace winrt::Orbit::implementation
         auto source = row.icon ? IconFor(row.icon) : nullptr;
         picture.Source(source);
         picture.Visibility(source ? Visibility::Visible : Visibility::Collapsed);
+        // a picture new to this container grows in (not every time the row is filled again)
+        if (source && unbox_value_or<std::int64_t>(picture.Tag(), 0) != row.key)
+            ::orbit::app::motion::play(picture, ::orbit::app::motion::Kind::PopIn);
+        picture.Tag(box_value(source ? row.key : std::int64_t{0}));
         kids.GetAt(2).as<Controls::StackPanel>().Margin(ThicknessHelper::FromLengths(source ? 38 : 0, 0, 0, 0));
     }
 
@@ -1453,6 +1708,20 @@ namespace winrt::Orbit::implementation
             if (!msg.empty()) SetStatus(msg);
             RowChanged();
         });
+        {
+            using ::orbit::app::motion::Kind;
+            using ::orbit::app::motion::on_hover;
+            auto shield = kids.GetAt(4).as<Controls::Button>();
+            on_hover(shield, shield.Content().as<UIElement>(), Kind::Pop);
+            auto open = kids.GetAt(5).as<Controls::Button>();
+            on_hover(open, open.Content().as<UIElement>(), Kind::Nudge);
+            // a row's picture (a program's icon, the registry's) bobs when the pointer comes onto the row
+            auto picture = kids.GetAt(6).as<UIElement>();
+            root.PointerEntered([picture](auto&&, auto&&)
+            {
+                if (picture.Visibility() == Visibility::Visible) ::orbit::app::motion::play(picture, Kind::Pop);
+            });
+        }
         kids.GetAt(5).as<Controls::Button>().Click([this](IInspectable const& sender, auto&&)
         {
             const auto it = m_rowIndex.find(KeyOf(sender));
@@ -1480,12 +1749,92 @@ namespace winrt::Orbit::implementation
         RenderTool();
     }
 
+    // The summary tiles and the tabs above a tool's results (only pages that have them).
+    void MainWindow::RenderTilesAndViews(::orbit::app::ToolModel& model, bool working)
+    {
+        const auto tiles = model.tiles();
+        std::wstring sig = std::to_wstring(m_page);
+        for (const auto& tile : tiles) sig += L"|" + tile.value + L"/" + tile.label + L"/" + tile.tip + L"/" + std::to_wstring(tile.tone);
+        if (sig != m_tileSig)
+        {
+            m_tileSig = sig;
+            TileBar().Children().Clear();
+            TileBar().ColumnDefinitions().Clear();
+            static const wchar_t* tones[] = {L"TextFillColorPrimaryBrush", L"SystemFillColorSuccessBrush",
+                                             L"SystemFillColorCautionBrush", L"AccentTextFillColorPrimaryBrush"};
+            for (size_t i = 0; i < tiles.size(); ++i)
+            {
+                const auto& tile = tiles[i];
+                const int tone = (std::clamp)(tile.tone, 0, 3);
+                auto border = Markup::XamlReader::Load(hstring(
+                    std::wstring(L"<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' CornerRadius='8' BorderThickness='1' Padding='16,10' "
+                                 L"Background='{ThemeResource CardBackgroundFillColorDefaultBrush}' BorderBrush='{ThemeResource CardStrokeColorDefaultBrush}'>"
+                                 L"<StackPanel><TextBlock FontSize='26' FontWeight='SemiBold' Foreground='{ThemeResource ") + tones[tone] +
+                    L"}' /><TextBlock Foreground='{ThemeResource TextFillColorSecondaryBrush}' TextTrimming='CharacterEllipsis' /></StackPanel></Border>"))
+                                  .as<Controls::Border>();
+                auto panel = border.Child().as<Controls::StackPanel>();
+                panel.Children().GetAt(0).as<Controls::TextBlock>().Text(hstring(tile.value));
+                panel.Children().GetAt(1).as<Controls::TextBlock>().Text(hstring(tile.label));
+                if (!tile.tip.empty()) Controls::ToolTipService::SetToolTip(border, box_value(hstring(tile.tip)));
+                Controls::ColumnDefinition col;
+                col.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+                TileBar().ColumnDefinitions().Append(col);
+                Controls::Grid::SetColumn(border, static_cast<int32_t>(i));
+                TileBar().Children().Append(border);
+            }
+            TileBar().Visibility(tiles.empty() ? Visibility::Collapsed : Visibility::Visible);
+        }
+        const auto views = model.views();
+        std::wstring vsig = std::to_wstring(m_page);
+        for (const auto& [label, key] : views) vsig += L"|" + label;
+        m_settingView = true;
+        if (vsig != m_viewSig)
+        {
+            m_viewSig = vsig;
+            m_viewKeys.clear();
+            ViewBar().Items().Clear();
+            for (const auto& [label, key] : views)
+            {
+                Controls::SelectorBarItem item;
+                item.Text(hstring(label));
+                ViewBar().Items().Append(item);
+                m_viewKeys.push_back(key);
+            }
+            ViewBar().Visibility(views.empty() ? Visibility::Collapsed : Visibility::Visible);
+        }
+        const auto now = model.view();
+        for (size_t i = 0; i < m_viewKeys.size(); ++i)
+            if (m_viewKeys[i] == now && ViewBar().SelectedItem() != ViewBar().Items().GetAt(static_cast<uint32_t>(i)))
+                ViewBar().SelectedItem(ViewBar().Items().GetAt(static_cast<uint32_t>(i)));
+        ViewBar().IsEnabled(!working);
+        m_settingView = false;
+    }
+
+    void MainWindow::ViewBar_SelectionChanged(Controls::SelectorBar const& sender, Controls::SelectorBarSelectionChangedEventArgs const&)
+    {
+        if (m_settingView) return;
+        Tool* t = ToolFor(m_page);
+        if (!t || t->mode != Tool::Mode::Results) return;
+        uint32_t index = 0;
+        if (!sender.SelectedItem() || !sender.Items().IndexOf(sender.SelectedItem(), index) || index >= m_viewKeys.size()) return;
+        if (t->model->view() == m_viewKeys[index]) return;
+        t->model->set_view(m_viewKeys[index]);
+        m_listPage = SIZE_MAX;   // (a different list: start it from the top)
+        RenderTool();
+    }
+
     void MainWindow::ResultsList_ItemClick(IInspectable const&, Controls::ItemClickEventArgs const& e)
     {
         Tool* t = ToolFor(m_page);
         if (!t || t->mode != Tool::Mode::Results) return;
-        t->model->click(unbox_value_or<std::int64_t>(e.ClickedItem(), 0));
+        const auto key = unbox_value_or<std::int64_t>(e.ClickedItem(), 0);
+        t->model->click(key);
         RowChanged();
+        // a fold's chevron turns into place
+        if (auto it = m_rowIndex.find(key); it != m_rowIndex.end() && m_rows[it->second].chevron)
+            if (auto item = ResultsList().ContainerFromItem(e.ClickedItem()).try_as<Controls::ListViewItem>())
+                if (auto root = item.ContentTemplateRoot().try_as<Controls::Grid>())
+                    ::orbit::app::motion::turn_chevron(root.Children().GetAt(0), m_rows[it->second].open);
     }
 
     void MainWindow::FilterBox_TextChanged(IInspectable const&, Controls::TextChangedEventArgs const&)
@@ -1802,6 +2151,15 @@ namespace winrt::Orbit::implementation
             t->note = done.note;
             SetStatus(done.status);
             if (done.warning) ShowDialog(done.warning->title, done.warning->body, L"", L"Close");
+            if (done.back_to_planet && !done.note.empty() && page == m_page)
+            {
+                m_listPage = SIZE_MAX;
+                RenderTool();
+                PlayIntro();
+                const auto h = ::orbit::last_undoable(::orbit::load_history());
+                if (!h.is_null() && h.contains("t") && h["t"].is_number() && h["t"].get<double>() >= started - 1) OfferUndo(h);
+                return;
+            }
         }
         // What it did that can be undone: the undo bar offers the newest of it.
         const auto h = ::orbit::last_undoable(::orbit::load_history());

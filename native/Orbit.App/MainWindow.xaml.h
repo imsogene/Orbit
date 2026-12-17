@@ -72,6 +72,8 @@ namespace winrt::Orbit::implementation
                                    winrt::Microsoft::UI::Xaml::Controls::TextChangedEventArgs const& e);
         void ResultsList_ItemClick(winrt::Windows::Foundation::IInspectable const& sender,
                                    winrt::Microsoft::UI::Xaml::Controls::ItemClickEventArgs const& e);
+        void ViewBar_SelectionChanged(winrt::Microsoft::UI::Xaml::Controls::SelectorBar const& sender,
+                                      winrt::Microsoft::UI::Xaml::Controls::SelectorBarSelectionChangedEventArgs const& e);
         void ResultsList_ContainerContentChanging(winrt::Microsoft::UI::Xaml::Controls::ListViewBase const& sender,
                                                   winrt::Microsoft::UI::Xaml::Controls::ContainerContentChangingEventArgs const& e);
         void Rescan_Invoked(winrt::Microsoft::UI::Xaml::Input::KeyboardAccelerator const& sender,
@@ -190,6 +192,10 @@ namespace winrt::Orbit::implementation
         std::vector<::orbit::app::ToolRow> m_rows;
         std::unordered_map<std::int64_t, size_t> m_rowIndex;
         winrt::Windows::Foundation::Collections::IObservableVector<winrt::Windows::Foundation::IInspectable> m_listItems{ nullptr };
+        std::wstring m_tileSig, m_viewSig;     // what the tiles and the tabs show now (rebuilt when it changes)
+        std::vector<std::string> m_viewKeys;   // the tabs' keys, in order
+        bool m_settingView = false;            // (selecting a tab from code)
+        void RenderTilesAndViews(::orbit::app::ToolModel& model, bool working);
         size_t m_listPage = SIZE_MAX;          // the page the list shows
         winrt::Microsoft::UI::Dispatching::DispatcherQueue m_dispatcher{ nullptr };
         ::orbit::Json m_undoEntry;             // what the undo bar offers
@@ -212,6 +218,24 @@ namespace winrt::Orbit::implementation
         void UpdatePlacement();
         void UpdatePlanetVisibility();
         void FadeInPlanet();
+        // After a clean (or anything that goes back to the planet with a note): the poem comes back
+        // word by word, then the page and the planet fade in, and the note ("Freed 1.4 GB") rises in,
+        // counts up to its number and catches the light once.
+        void PlayIntro();
+        void IntroTick();
+        void EndIntro();
+        winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer m_testTimer{ nullptr };   // (Debug test hooks)
+        winrt::event_token m_introToken{};
+        bool m_introOn = false;
+        size_t m_introPage = SIZE_MAX;
+        std::chrono::steady_clock::time_point m_introStart{};
+        std::vector<winrt::Microsoft::UI::Xaml::Media::SolidColorBrush> m_introWords;
+        winrt::Windows::UI::Color m_introColor{};
+        bool m_introRest = false;
+        double m_noteAt = -1;                  // when the note's own animation began (s into the intro)
+        std::wstring m_noteText;
+        winrt::Microsoft::UI::Xaml::Media::Brush m_noteBrush{ nullptr };
+        winrt::Microsoft::UI::Xaml::Media::LinearGradientBrush m_noteShine{ nullptr };
         void SaveSettings();
         std::vector<SearchEntry> SearchEntries();
         void ShowMatches(std::wstring const& query);
@@ -228,6 +252,26 @@ namespace winrt::Orbit::implementation
         bool m_awake = false;
         std::vector<SearchEntry> m_matches;
         winrt::Microsoft::UI::Xaml::Media::Animation::Storyboard m_fade{ nullptr };
+
+        // The Shutdown page's Moon stage (ShutdownStage.cpp): armed, the Moon moves to the middle
+        // and grows, the tab bars and the sidebar fade away (back while the pointer is over them),
+        // and the countdown and Disarm sit under it. Left alone, it dims and a poem fades in.
+        void UpdateStage();                       // after the page or the tool changes
+        void StageTick();
+        void StageDisarm();
+        void BuildStage();
+        bool StageWanted();                 // on the Shutdown page at rest, and armed
+        ::orbit::render::Placement StagePlacement(::orbit::render::Placement rest, double w, double h) const;
+        winrt::Microsoft::UI::Xaml::Controls::Grid m_stage{ nullptr }, m_stagePoemBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::StackPanel m_stageBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_stageLabel{ nullptr }, m_stageCount{ nullptr }, m_stagePoem{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Button m_stageDisarm{ nullptr };
+        winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer m_stageTimer{ nullptr };
+        double m_stageE = 0, m_stageFrom = 0, m_stageWant = -1, m_stageT = 0;   // e: 0 at rest, 1 on stage
+        double m_stageDim = 0, m_stageDimFrom = 0, m_stageLast = 0, m_stageDimShown = 0;
+        double m_stageInput = 0, m_stageArmedT = -1e9, m_stageReach = 0;
+        bool m_stageWasArmed = false, m_stageOverBars = false;
+        std::string m_stagePoemFor;
     };
 }
 

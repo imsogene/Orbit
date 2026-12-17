@@ -274,6 +274,29 @@ native/
   - Everything was read-only on this PC: nothing was published, no task was set, nothing was
     cleaned.
 
+## After Phase 10: graphics resets and the Moon stage (17 Dec 2026)
+
+- **Graphics resets:** if the graphics device is lost (a driver reset or update, the GPU removed),
+  the planets no longer stop for good. The render thread stops and the window makes a new device,
+  swap chain and thread with the same planet, placement and colours. It tries up to 10 times,
+  1.5 s apart, and gives up after 5 losses in a minute.
+  - Checked with a Debug-only test switch (`ORBIT_TEST_GPU_LOSS`). The debug log showed the loss
+    and the restart 90 ms apart, and the planets kept moving. A real driver reset (`dxcap
+    -forcetdr`) was not forced, because it resets the GPU for the whole PC.
+- **The Shutdown page's Moon stage (from the Python app):**
+  - Armed, the Moon moves to the middle of the page and grows. The page text, the tab bar and the
+    sidebar fade away; they come back while the pointer is over them or the search box has focus.
+    Under the Moon are "Your PC will shut down in", a red countdown (the last minute pulses) and
+    Disarm.
+  - Left alone for 5 s (or just armed), the Moon dims towards the page colour and the poem for what
+    is scheduled fades in over it, word by word. Any input brightens it again.
+  - Arm and Disarm now go back to the Moon page, so the stage shows straight after arming.
+  - Not brought over: the half-moon shadow and the rolling digits.
+  - Checked in both themes with throwaway settings and a Debug-only fake power system
+    (`ORBIT_TEST_FAKE_POWER`), so nothing was armed in Windows. Arm was pressed only after the fake
+    was proven in use.
+- **Checks:** 78 tests pass; Debug and Release build.
+
 ## Known trade-offs
 
 - The download gets bigger. Measured after phase 2: the Release folder is 147 MB on disk, of which

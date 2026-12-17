@@ -458,7 +458,17 @@ public:
 
     Scanner scanner() const override {
         std::vector<std::string> ignore = ignored();
-        return [ignore](const std::atomic<bool>& cancel, const Progress& progress) {
+        auto icons = icons_;
+        return [ignore, icons](const std::atomic<bool>& cancel, const Progress& progress) {
+            {
+                // the Registry Editor's own icon, beside every finding (it bobs in as the rows appear)
+                wchar_t win[MAX_PATH]{};
+                ::GetWindowsDirectoryW(win, MAX_PATH);
+                auto px = win::icon_bgra(std::wstring(win) + L"\\regedit.exe", 0, 48);
+                std::lock_guard g(icons->lock);
+                icons->pixels.clear();
+                if (!px.empty()) icons->pixels[kRegIcon] = {48, std::move(px)};
+            }
             try {
                 size_t n = 0;
                 const size_t total = regclean::rules().size();
@@ -476,6 +486,7 @@ public:
             }
         };
     }
+    std::shared_ptr<Icons> icons() const override { return icons_; }
     void set_result(Json result) override {
         issues_ = result.value("issues", Json::array());
         report_ = WS(result, "report_file");
@@ -509,6 +520,7 @@ public:
                 if (!S(x, "alt").empty()) sub += L" · Windows will use " + WS(x, "alt") + L" instead";
                 r.sub = sub;
                 r.right = W(S(x, "kind"));
+                r.icon = kRegIcon;
                 r.tick = B(x, "locked") ? -1 : ticked_.count(r.key) ? 1 : 0;
                 mine.push_back(std::move(r));
             }
@@ -702,12 +714,15 @@ private:
         preset("recommended");
     }
 
+    static constexpr std::int64_t kRegIcon = 1;
+
     Json& settings_;
     std::function<void()> save_;
     Json issues_ = Json::array();
     std::wstring report_;
     bool admin_ = false;
     std::set<std::int64_t> ticked_;
+    std::shared_ptr<Icons> icons_ = std::make_shared<Icons>();
 };
 
 // ============================================================================================================
@@ -982,6 +997,7 @@ public:
             settings_.erase("shutdown_set_at");
             if (save_) save_();
             a.status = L"Scheduled " + W(noun) + L" cancelled.";
+            a.back_to_planet = true;   // (the Moon leaves the stage)
             return a;
         }
         if (!B(out, "ok")) {
@@ -996,6 +1012,7 @@ public:
         const std::string noun = power::noun(S(out, "action"));
         add_history(noun + " scheduled for " + utf8(fmt_when(at)), "Shutdown Scheduler", "power", {{"type", "power"}, {"at", at}});
         a.status = W(noun) + L" scheduled for " + fmt_when(at) + L".";
+        a.back_to_planet = true;   // (the Moon takes the stage, with the countdown)
         return a;
     }
 
