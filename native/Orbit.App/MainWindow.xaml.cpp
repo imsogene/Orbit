@@ -5,6 +5,7 @@
 #endif
 
 #include <winrt/Microsoft.UI.Interop.h>
+#include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Media.Animation.h>
 #include <winrt/Microsoft.UI.Xaml.Documents.h>
 #include <winrt/Microsoft.UI.Xaml.Hosting.h>
@@ -209,6 +210,7 @@ namespace winrt::Orbit::implementation
             orbit.Icon(icon);
             ::orbit::app::motion::on_hover(orbit, icon, ::orbit::app::motion::Kind::Spin);
             Controls::ToolTipService::SetToolTip(orbit, box_value(L"Your PC's orbit: every area at a glance"));
+            Automation::AutomationProperties::SetHelpText(orbit, L"Your PC's orbit: every area at a glance");   // (screen readers)
             Nav().MenuItems().Append(orbit);
         }
         for (size_t i = 0; i < kSections.size(); ++i)
@@ -226,12 +228,27 @@ namespace winrt::Orbit::implementation
                 ::orbit::app::motion::on_hover(item, icon, i < std::size(kinds) ? kinds[i] : Kind::Pop);
             }
             Controls::ToolTipService::SetToolTip(item, box_value(hstring(kSections[i].summary)));
+            Automation::AutomationProperties::SetHelpText(item, hstring(kSections[i].summary));
             Nav().MenuItems().Append(item);
         }
-        if (auto settings = Nav().SettingsItem().try_as<Controls::NavigationViewItem>())
+        // Settings: the view makes its item only when its template loads
+        auto settingsDone = std::make_shared<bool>(false);
+        auto setUpSettings = [this, settingsDone]
         {
+            if (*settingsDone) return;
+            auto settings = Nav().SettingsItem().try_as<Controls::NavigationViewItem>();
+            if (!settings) return;
+            *settingsDone = true;
             Controls::ToolTipService::SetToolTip(settings, box_value(L"Appearance, the notification area and About"));
-        }
+            Automation::AutomationProperties::SetHelpText(settings, L"Appearance, the notification area and About");
+            // a plain gear, so it turns on hover as the other icons have their motions
+            Controls::FontIcon gear;
+            gear.Glyph(L"\xE713");
+            settings.Icon(gear);
+            ::orbit::app::motion::on_hover(settings, gear, ::orbit::app::motion::Kind::Spin);
+        };
+        setUpSettings();
+        Nav().Loaded([setUpSettings](auto&&, auto&&) { setUpSettings(); });
         m_updating = false;
         Nav().SelectedItem(Nav().MenuItems().GetAt(0));   // (shows the Orbit view)
     }
@@ -338,11 +355,26 @@ namespace winrt::Orbit::implementation
             auto timer = m_dispatcher.CreateTimer();
             timer.Interval(std::chrono::seconds(2));
             timer.IsRepeating(false);
-            timer.Tick([this, text = std::wstring(note)](auto&&, auto&&)
+            auto step = std::make_shared<int>(0);
+            timer.IsRepeating(true);
+            timer.Tick([this, text = std::wstring(note), step](auto const& sender, auto&&)
             {
-                Nav().SelectedItem(Nav().MenuItems().GetAt(1));
-                ShowPage(0);
-                if (Tool* t = ToolFor(m_page))
+                if ((*step)++ == 0)
+                {
+                    // Clean > Cleanup with its planet hidden, as under a clean's results
+                    Nav().SelectedItem(Nav().MenuItems().GetAt(1));
+                    ShowPage(0);
+                    if (m_fade)
+                    {
+                        m_fade.Stop();
+                        m_fade = nullptr;
+                    }
+                    PlanetPanel().Opacity(0.0);
+                    if (m_planets) m_planets->set_visible(false);
+                    return;
+                }
+                sender.as<winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer>().Stop();
+                if (Tool* t = ToolFor(m_page))   // the clean done: back to the page, the poem
                 {
                     t->note = text;
                     RenderTool();
@@ -984,7 +1016,16 @@ namespace winrt::Orbit::implementation
         for (UIElement e : { PageHero().as<UIElement>(), PageHint().as<UIElement>(), PageNote().as<UIElement>(),
                              StartButton().as<UIElement>(), OptionsLink().as<UIElement>() })
             e.Opacity(0.0);
-        if (!keepPlanet) PlanetPanel().Opacity(0.0);
+        if (!keepPlanet)
+        {
+            // (a fade already running, e.g. the results closing just now, would show it anyway)
+            if (m_fade)
+            {
+                m_fade.Stop();
+                m_fade = nullptr;
+            }
+            PlanetPanel().Opacity(0.0);
+        }
         m_introToken = Media::CompositionTarget::Rendering([this](auto&&, auto&&) { IntroTick(); });
     }
 
@@ -1134,6 +1175,12 @@ namespace winrt::Orbit::implementation
         {
             m_fade.Stop();
             m_fade = nullptr;
+        }
+        // (the poem holds the planet back until its words are in: nothing else brings it early)
+        if (m_introOn && !m_introKeepPlanet && !m_introRest)
+        {
+            PlanetPanel().Opacity(0.0);
+            return;
         }
         PlanetPanel().Opacity(1.0);
         if (!AnimationsOn())
