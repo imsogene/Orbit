@@ -75,14 +75,7 @@ namespace
 
     bool AnimationsOn()
     {
-        try
-        {
-            return winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
-        }
-        catch (...)
-        {
-            return true;
-        }
+        return ::orbit::app::motion::enabled();   // (Settings > Animations, or Windows)
     }
 
     std::wstring Lower(std::wstring s)
@@ -112,6 +105,7 @@ namespace winrt::Orbit::implementation
             AppWindow().SetIcon(winrt::Microsoft::UI::GetIconIdFromIcon(icon));
         }
         m_settings = ::orbit::load_settings();
+        ::orbit::app::motion::set_choice(m_settings.value("animations", std::string("windows")));
         m_lastPage.assign(kSections.size(), SIZE_MAX);
 
         // Pause the planet while minimised or hidden; tidy up when the window goes.
@@ -514,6 +508,8 @@ namespace winrt::Orbit::implementation
         m_updating = true;
         const std::string a = m_settings.value("appearance", std::string("system"));
         AppearanceBox().SelectedIndex(a == "dark" ? 1 : a == "light" ? 2 : 0);
+        const std::string anim = m_settings.value("animations", std::string("windows"));
+        AnimationsBox().SelectedIndex(anim == "on" ? 1 : anim == "off" ? 2 : 0);
         TraySwitch().IsOn(m_messages && m_messages->tray_shown());
         AwakeSwitch().IsOn(m_awake);
         if (m_refreshAlerts) m_refreshAlerts();
@@ -578,6 +574,20 @@ namespace winrt::Orbit::implementation
         if (m_updating) return;
         const int i = AppearanceBox().SelectedIndex();
         SetAppearance(i == 1 ? L"dark" : i == 2 ? L"light" : L"system");
+    }
+
+    // Settings > Animations: as Windows, always on, or off. The planets pick it up on their next frame.
+    void MainWindow::AnimationsBox_SelectionChanged(IInspectable const&, Controls::SelectionChangedEventArgs const&)
+    {
+        if (m_updating) return;
+        const int i = AnimationsBox().SelectedIndex();
+        const std::string choice = i == 1 ? "on" : i == 2 ? "off" : "windows";
+        ::orbit::app::motion::set_choice(choice);
+        if (choice == "windows") m_settings.erase("animations");
+        else m_settings["animations"] = choice;
+        SaveSettings();
+        if (!AnimationsOn()) EndIntro();   // (a poem playing now finishes at once)
+        if (m_planets) m_planets->redraw();
     }
 
     bool MainWindow::OnStatusPage() const

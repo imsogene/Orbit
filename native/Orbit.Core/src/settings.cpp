@@ -259,6 +259,8 @@ Json sanitize_settings(std::string_view bytes, double now) {
         const Json& v = get(saved, k);
         if (v.is_string() && py::length(v.get_ref<const std::string&>()) <= 20) data[k] = v;
     }
+    // (C++ only: motion in the app: as Windows' animation effects, always, or never)
+    if (is_str_in(get(saved, "animations"), {"windows", "on", "off"})) data["animations"] = get(saved, "animations");
     // (C++ only: the PC the welcome film was shown on, by its Windows machine ID)
     if (const Json& w = get(saved, "welcome_pc"); w.is_string() && py::length(w.get_ref<const std::string&>()) <= 64)
         data["welcome_pc"] = w;

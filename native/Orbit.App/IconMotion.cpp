@@ -6,6 +6,7 @@
 #include <winrt/Windows.UI.ViewManagement.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <initializer_list>
 #include <utility>
@@ -73,11 +74,22 @@ void translate(UIElement const& icon, Visual const& v, Keys xs, Keys ys, int ms,
 
 }  // namespace
 
+namespace {
+std::atomic<int> g_choice{0};   // 0 as Windows, 1 always, 2 never
+}
+
+void set_choice(const std::string& choice) { g_choice = choice == "on" ? 1 : choice == "off" ? 2 : 0; }
+
 bool enabled() {
-    try {
-        return winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
-    } catch (...) {
-        return true;
+    switch (g_choice.load()) {
+    case 1: return true;
+    case 2: return false;
+    default: {
+        // Windows' "Animation effects" (what UISettings.AnimationsEnabled reads; this works off the UI thread)
+        BOOL on = TRUE;
+        if (!::SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0)) return true;
+        return on != FALSE;
+    }
     }
 }
 

@@ -201,6 +201,25 @@
                             <Grid ColumnSpacing="16">
                                 <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                 <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="Animations" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="Turning planets, moving icons and the poems: as Windows' animation effects, always, or off"
+                                               TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               Style="{StaticResource CaptionTextBlockStyle}" />
+                                </StackPanel>
+                                <ComboBox x:Name="AnimationsBox" Grid.Column="1" MinWidth="170" VerticalAlignment="Center"
+                                          SelectionChanged="AnimationsBox_SelectionChanged"
+                                          ToolTipService.ToolTip="Windows' animation effects are off on some PCs (Remote Desktop, best-performance settings): choose Always on to see the planets turn anyway">
+                                    <x:String>Match Windows</x:String>
+                                    <x:String>Always on</x:String>
+                                    <x:String>Off</x:String>
+                                </ComboBox>
+                            </Grid>
+                        </Border>
+
+                        <Border Style="{StaticResource SettingsCard}">
+                            <Grid ColumnSpacing="16">
+                                <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center">
                                     <TextBlock Text="Minimise to the notification area" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                     <TextBlock Text="Orbit waits beside the clock instead of the taskbar"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"

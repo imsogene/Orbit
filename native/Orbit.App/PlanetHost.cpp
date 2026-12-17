@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "PlanetHost.h"
+#include "IconMotion.h"
 
 #include "orbit/render/renderer.h"
 
@@ -17,13 +18,7 @@ using winrt::Microsoft::UI::Xaml::Controls::SwapChainPanel;
 
 namespace {
 
-bool animations_on() {
-    BOOL on = TRUE;
-    if (!::SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0)) {
-        return true;
-    }
-    return on != FALSE;
-}
+bool animations_on() { return orbit::app::motion::enabled(); }   // (Settings > Animations, or Windows)
 
 }  // namespace
 

@@ -22,6 +22,7 @@
 #include <winrt/Windows.UI.Text.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 
+#include "IconMotion.h"
 #include "ShellData.h"
 #include "orbit/fs.h"
 #include "orbit/power.h"
@@ -50,14 +51,7 @@ namespace winrt::Orbit::implementation
 
         bool AnimationsOn()
         {
-            try
-            {
-                return winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
-            }
-            catch (...)
-            {
-                return true;
-            }
+            return ::orbit::app::motion::enabled();   // (Settings > Animations, or Windows)
         }
 
         // POWER_ACTIONS' verbs and POWER_POEMS (driver_updater.py)

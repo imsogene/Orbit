@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Welcome.h"
+#include "IconMotion.h"
 
 #include <winrt/Microsoft.UI.Xaml.Documents.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
@@ -84,13 +85,7 @@ double rnd(int k, int salt) {
     return (h & 0xFFFFFF) / 16777216.0;
 }
 
-bool animations_on() {
-    try {
-        return winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
-    } catch (...) {
-        return true;
-    }
-}
+bool animations_on() { return ::orbit::app::motion::enabled(); }   // (Settings > Animations, or Windows)
 
 Color rgb(Rgb8 c, double a = 1.0) {
     return winrt::Microsoft::UI::ColorHelper::FromArgb(static_cast<std::uint8_t>(std::clamp(a, 0.0, 1.0) * 255 + 0.5), c.r, c.g, c.b);

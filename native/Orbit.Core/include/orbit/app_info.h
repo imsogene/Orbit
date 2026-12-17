@@ -9,7 +9,7 @@ namespace orbit {
 
 inline constexpr std::wstring_view kAppName = L"Orbit";
 // Bump for every release; the GitHub release tag must match (v2.0.0).
-inline constexpr std::wstring_view kAppVersion = L"2.0.0";
+inline constexpr std::wstring_view kAppVersion = L"2.0.1";
 
 // %APPDATA%\ProDriverUpdater\settings.json, or the file named by DRIVER_UPDATER_SETTINGS
 // (used by tests). Empty when neither variable is set. Mirrors pdu_core.settings_path().

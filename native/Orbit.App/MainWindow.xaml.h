@@ -48,6 +48,8 @@ namespace winrt::Orbit::implementation
                                       winrt::Microsoft::UI::Xaml::Controls::AutoSuggestBoxQuerySubmittedEventArgs const& e);
         void SearchBox_GotFocus(winrt::Windows::Foundation::IInspectable const& sender,
                                 winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
+        void AnimationsBox_SelectionChanged(winrt::Windows::Foundation::IInspectable const& sender,
+                                            winrt::Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const& e);
         void AppearanceBox_SelectionChanged(winrt::Windows::Foundation::IInspectable const& sender,
                                             winrt::Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const& e);
         void TraySwitch_Toggled(winrt::Windows::Foundation::IInspectable const& sender,

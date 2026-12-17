@@ -204,6 +204,16 @@ TEST(parity_str_and_dumps) {
 }
 
 // C++ only: the PC the welcome film was shown on is kept (a short string), anything else is dropped.
+TEST(settings_keep_animations) {
+    const double now = 1.8e9;
+    for (const char* v : {"windows", "on", "off"}) {
+        const Json kept = orbit::sanitize_settings(std::string(R"({"animations": ")") + v + "\"}", now);
+        CHECK(kept.contains("animations") && kept["animations"] == v);
+    }
+    CHECK(!orbit::sanitize_settings(R"({"animations": "fast"})", now).contains("animations"));
+    CHECK(!orbit::sanitize_settings(R"({"animations": true})", now).contains("animations"));
+}
+
 TEST(settings_keep_welcome_pc) {
     const double now = 1.8e9;
     const Json kept = orbit::sanitize_settings(R"({"welcome_pc": "8f1c2a7e-1234-4cde-9abc-0123456789ab"})", now);
