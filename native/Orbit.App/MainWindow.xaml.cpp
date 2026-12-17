@@ -155,7 +155,11 @@ namespace winrt::Orbit::implementation
         BuildStatus();
         BuildOrbit();
         BuildAlertSettings();
+        BuildBackgroundSettings();
+        BuildUpdateCard();
         QuietCrashCheck();
+        TakeOverTasks();
+        StartupNotes();
         BuildNavigation();
         BuildAbout();
         // The planet panel is ready once the page has laid out (it needs its size for the swap chain).
@@ -417,6 +421,7 @@ namespace winrt::Orbit::implementation
         TraySwitch().IsOn(m_messages && m_messages->tray_shown());
         AwakeSwitch().IsOn(m_awake);
         if (m_refreshAlerts) m_refreshAlerts();
+        if (m_refreshBackground) m_refreshBackground();
         m_updating = false;
         ApplyTheme();
         UpdatePlanetVisibility();

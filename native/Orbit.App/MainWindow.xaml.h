@@ -157,6 +157,28 @@ namespace winrt::Orbit::implementation
         void RefreshHealth();
         void QuietCrashCheck();
         void BuildAlertSettings();
+        // Phase 10 (SettingsExtras.cpp): the background jobs' settings, Orbit's own updates, the
+        // quiet daily update check, What's new, the Autopilot report, and taking over old tasks.
+        void BuildBackgroundSettings();
+        std::function<void()> m_refreshBackground;
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox m_checkBox{ nullptr }, m_autopilotBox{ nullptr };
+        void BuildUpdateCard();
+        void UpdateCardState();
+        winrt::fire_and_forget UpdateButton_Click();
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_updSub{ nullptr }, m_updNotes{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::ProgressBar m_updBar{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Button m_updButton{ nullptr };
+        std::string m_updState = "idle";      // idle, checking, current, available, downloading, ready, error, none
+        std::string m_updVersion, m_updError;
+        std::vector<std::string> m_updNotesLines;
+        std::wstring m_updZip;
+        double m_updFrac = 0;
+        std::shared_ptr<std::atomic<bool>> m_updCancel;
+        std::shared_ptr<void> m_updRelease;   // (an orbit::update::Release)
+        void CheckForUpdate(bool quiet);
+        void SetUpdateBadge(bool on);
+        winrt::fire_and_forget StartupNotes();
+        void TakeOverTasks();
         std::function<void()> m_refreshAlerts;   // the alert rows show the saved settings
         void BuildStatus();
         winrt::fire_and_forget Confirm(std::wstring title, std::wstring body, std::wstring yes, std::function<void()> onYes);

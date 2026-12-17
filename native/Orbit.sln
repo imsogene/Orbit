@@ -11,6 +11,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Orbit.App", "Orbit.App\Orbi
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Orbit.Render", "Orbit.Render\Orbit.Render.vcxproj", "{4D8E2A6B-5C1F-4B7A-8E9D-3C4B5A6D7E94}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OrbitUpdate", "OrbitUpdate\OrbitUpdate.vcxproj", "{5E9A3C7D-2B4F-4D6E-8A1B-7C9D0E1F2A35}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -33,6 +35,10 @@ Global
 		{4D8E2A6B-5C1F-4B7A-8E9D-3C4B5A6D7E94}.Debug|x64.Build.0 = Debug|x64
 		{4D8E2A6B-5C1F-4B7A-8E9D-3C4B5A6D7E94}.Release|x64.ActiveCfg = Release|x64
 		{4D8E2A6B-5C1F-4B7A-8E9D-3C4B5A6D7E94}.Release|x64.Build.0 = Release|x64
+		{5E9A3C7D-2B4F-4D6E-8A1B-7C9D0E1F2A35}.Debug|x64.ActiveCfg = Debug|x64
+		{5E9A3C7D-2B4F-4D6E-8A1B-7C9D0E1F2A35}.Debug|x64.Build.0 = Debug|x64
+		{5E9A3C7D-2B4F-4D6E-8A1B-7C9D0E1F2A35}.Release|x64.ActiveCfg = Release|x64
+		{5E9A3C7D-2B4F-4D6E-8A1B-7C9D0E1F2A35}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

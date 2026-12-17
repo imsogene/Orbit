@@ -252,6 +252,13 @@ Json sanitize_settings(std::string_view bytes, double now) {
     if (in_zero_one(get(saved, "cleanup_section"))) data["cleanup_section"] = get(saved, "cleanup_section");
     const Json& ap = get(saved, "autopilot");
     if (ap.is_string() && py::length(ap.get_ref<const std::string&>()) <= 20) data["autopilot"] = ap;
+    // (C++ only: the quiet update check, and the version whose "What's new" was shown)
+    const Json& uc = get(saved, "update_checked");
+    if (finite(uc) && num(uc) > 0) data["update_checked"] = num(uc);
+    for (const char* k : {"update_latest", "seen_version"}) {
+        const Json& v = get(saved, k);
+        if (v.is_string() && py::length(v.get_ref<const std::string&>()) <= 20) data[k] = v;
+    }
     const Json& set_at = get(saved, "shutdown_set_at");
     if (data.contains("shutdown_at") && finite(set_at)) data["shutdown_set_at"] = num(set_at);
     for (const char* k : {"junk_drives", "clean_protected", "registry_ignore"}) {

@@ -17,6 +17,8 @@ public:
 
     // Returns false if another Orbit is already running (it was asked to come forward): exit then.
     static bool claim_single_instance();
+    // Whether an Orbit window is open now (without asking it to come forward).
+    static bool another_running();
 
     explicit AppMessageWindow(Callbacks callbacks);   // UI thread
     ~AppMessageWindow();

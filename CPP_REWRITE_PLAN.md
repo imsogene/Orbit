@@ -79,7 +79,7 @@ native/
 | 7 ✅ | Optimize | Analyze, Registry, Maintenance, Shutdown Scheduler |
 | 8 ✅ | Insights | Crashes, Boot, Privacy, Health |
 | 9 ✅ | Status and the rest | Monitor (live graphs, temperatures), dashboard, health score, alerts, Orbit view, Welcome |
-| 10 | Background and release | `--autopilot`, `--scheduled-check`, self-update from GitHub, `release.ps1`; switch over |
+| 10 ✅ | Background and release | `--autopilot`, `--scheduled-check`, self-update from GitHub, `release.ps1`; switch over |
 
 ## How mistakes are caught
 
@@ -250,6 +250,29 @@ native/
   header changes).
 - **Not done:** AMD temperatures (no AMD card here to check them on). The Dashboard isn't part of
   design three; its health score feeds the scheduled check in Phase 10.
+
+## Phase 10 results (16 Dec 2026)
+
+- **Extras chosen:** the quiet update check, code signing in `release.ps1`, and What's new. Not the
+  Python bridge, so copies of the Python app don't move over through their own updater.
+- **The automatic check and Autopilot:**
+  - They use the Python app's task folder, names and plans, made through Task Scheduler's COM
+    interface with no PowerShell.
+  - The check runs with no window, using the pages' own scans, and ends with a notice. On this PC it
+    took 63 s.
+  - The Python app's tasks are taken over by the installed Orbit.
+- **Self-update:**
+  - From GitHub releases (`Orbit-win-x64.zip` plus `.sha256`), checked before use, and swapped in by
+    the new `OrbitUpdate.exe`.
+  - A daily quiet check puts a dot on Settings when a new version is out, and What's new shows once
+    after an update.
+- **Release:** `native/release.ps1` builds, tests, signs (when it can), zips (38 MB), tags and
+  publishes.
+- **Checks:**
+  - 78 tests pass; the notes and version parity is identical.
+  - A test copy updated itself through `OrbitUpdate.exe`.
+  - Everything was read-only on this PC: nothing was published, no task was set, nothing was
+    cleaned.
 
 ## Known trade-offs
 

@@ -54,6 +54,14 @@ bool AppMessageWindow::claim_single_instance() {
     return false;
 }
 
+bool AppMessageWindow::another_running() {
+    if (HANDLE m = ::OpenMutexW(SYNCHRONIZE, FALSE, kMutex)) {
+        ::CloseHandle(m);
+        return true;
+    }
+    return false;
+}
+
 AppMessageWindow::AppMessageWindow(Callbacks callbacks) : cb_(std::move(callbacks)) {
     WNDCLASSEXW wc{sizeof wc};
     wc.lpfnWndProc = &AppMessageWindow::proc;

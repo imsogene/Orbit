@@ -156,6 +156,21 @@ void delete_task(const std::wstring& path) {
     if (FAILED(hr)) fail(hr, "Task Scheduler refused");
 }
 
+std::string check_xml(const std::wstring& xml) {
+    auto svc = service();
+    winrt::com_ptr<ITaskDefinition> def;
+    HRESULT hr = svc->NewTask(0, def.put());
+    if (FAILED(hr)) return "Task Scheduler refused a new task";
+    Bstr x(xml);
+    hr = def->put_XmlText(x.b);
+    if (FAILED(hr)) {
+        char buf[64];
+        snprintf(buf, sizeof buf, "the XML was refused (%#010x)", static_cast<unsigned>(hr));
+        return buf;
+    }
+    return "";
+}
+
 void register_task(const std::wstring& path, const std::wstring& xml) {
     auto svc = service();
     auto [folder_path, name] = split(path);

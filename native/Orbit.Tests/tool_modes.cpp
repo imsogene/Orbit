@@ -35,6 +35,9 @@
 #include <dbghelp.h>
 #pragma comment(lib, "dbghelp.lib")
 #include "orbit/status.h"
+#include "orbit/background.h"
+#include "orbit/update.h"
+#include "orbit/app_info.h"
 #include <algorithm>
 #include <thread>
 #include "orbit/winutil.h"
@@ -82,7 +85,7 @@ int run_tool_mode(int argc, wchar_t** argv, bool& handled) {
                          mode == L"--installers" || mode == L"--purge" || mode == L"--clean-scan-times" ||
                          mode == L"--winget-list" || mode == L"--startup" ||
                          mode == L"--uninstall-list" || mode == L"--drivers-installed" || mode == L"--drivers-scan" ||
-                         mode == L"--registry-scan";
+                         mode == L"--registry-scan" || mode == L"--release-latest" || mode == L"--autopilot-dry";
     if (!no_args && argc < 3) return 0;
     std::string out;
     if (mode == L"--load-settings") {
@@ -449,6 +452,34 @@ int run_tool_mode(int argc, wchar_t** argv, bool& handled) {
         }
         SymCleanup(proc);
         out = r.dump(1);
+    } else if (mode == L"--autopilot-dry") {   // read-only: what Autopilot would do here (dry run: nothing cleaned, nothing saved)
+        const auto t0 = std::chrono::steady_clock::now();
+        orbit::Json r = orbit::background::run_autopilot(false, true, [](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); });
+        orbit::Json lines = orbit::Json::array();
+        for (const auto& [k, v] : orbit::background::summary_lines(r)) lines.push_back({k, v});
+        out = orbit::Json{{"report", r}, {"lines", lines},
+                          {"ms", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()}}.dump();
+    } else if (mode == L"--release-latest") {   // read-only: what GitHub says is the newest release
+        try {
+            const auto r = orbit::update::latest();
+            out = orbit::Json{{"version", r.version}, {"url", r.url}, {"sha_url", r.sha_url}, {"size", r.size}, {"notes", r.notes},
+                              {"newer", orbit::update::is_newer(r.version, orbit::fs::utf8(std::wstring(orbit::kAppVersion)))}}.dump();
+        } catch (const orbit::update::Error& e) {
+            out = orbit::Json{{"kind", e.kind}, {"error", e.what()}}.dump();
+        }
+    } else if (mode == L"--update-unpack" && argc >= 3) {   // <zip>: unpack a release zip beside itself
+        try {
+            out = orbit::Json{{"folder", orbit::fs::utf8(orbit::update::unpack(argv[2]))}}.dump();
+        } catch (const orbit::update::Error& e) {
+            out = orbit::Json{{"kind", e.kind}, {"error", e.what()}}.dump();
+        }
+    } else if (mode == L"--update-parity" && argc >= 3) {   // <file>: {"notes": [bodies], "vkey": [versions]} (parity)
+        std::ifstream f(argv[2], std::ios::binary);
+        const orbit::Json in = orbit::Json::parse(std::string(std::istreambuf_iterator<char>(f), {}));
+        orbit::Json notes = orbit::Json::array(), keys = orbit::Json::array();
+        for (const auto& b : in["notes"]) notes.push_back(orbit::update::notes_lines(b.get<std::string>()));
+        for (const auto& v : in["vkey"]) keys.push_back(orbit::update::vkey(v.get<std::string>()));
+        out = orbit::Json{{"notes", notes}, {"vkey", keys}}.dump();
     } else if (mode == L"--temp-roots") {
         orbit::Json r = orbit::Json::array();
         for (const auto& p : orbit::cleaner::temp_roots()) r.push_back(orbit::fs::utf8(p));

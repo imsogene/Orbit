@@ -98,6 +98,7 @@
     <ClInclude Include="ToolPages.h" />
     <ClInclude Include="StatusPage.h" />
     <ClInclude Include="OrbitView.h" />
+    <ClInclude Include="BackgroundRun.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
@@ -127,6 +128,8 @@
     <ClCompile Include="InsightsPages.cpp" />
     <ClCompile Include="StatusPage.cpp" />
     <ClCompile Include="OrbitView.cpp" />
+    <ClCompile Include="BackgroundRun.cpp" />
+    <ClCompile Include="SettingsExtras.cpp" />
     <ClCompile Include="AppMessageWindow.cpp" />
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
   </ItemGroup>

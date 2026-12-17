@@ -17,5 +17,8 @@ std::wstring task_xml(const std::wstring& path);                // "" when it ca
 void delete_task(const std::wstring& path);                    // throws std::runtime_error ("admin")
 // Registers the task from saved XML under its old path. Throws std::runtime_error.
 void register_task(const std::wstring& path, const std::wstring& xml);
+// Whether Task Scheduler takes this XML (read into a new task; nothing is registered): "" when it
+// does, else why not.
+std::string check_xml(const std::wstring& xml);
 
 }  // namespace orbit::tasks

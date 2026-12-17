@@ -3,6 +3,7 @@
 #include "MainWindow.xaml.h"
 
 #include "AppMessageWindow.h"
+#include "BackgroundRun.h"
 #include "orbit/crash_log.h"
 #include "orbit/power.h"
 
@@ -37,7 +38,14 @@ namespace winrt::Orbit::implementation
             LPWSTR* argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
             const bool power = argv && argc >= 3 && std::wstring(argv[1]) == L"--power";
             const std::wstring action = power ? argv[2] : L"";
+            const std::wstring first = argv && argc >= 2 ? argv[1] : L"";
             ::LocalFree(argv);
+            // the automatic check's and Autopilot's tasks: no window
+            if (first == L"--scheduled-check" || first == L"--autopilot")
+            {
+                ::orbit::app::run_background_job(first);
+                return;
+            }
             if (power)
             {
                 ::orbit::power::run_power_command(action);
